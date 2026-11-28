@@ -342,8 +342,8 @@ finally:
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 expected_assets = [
                     "/", "/app.css", "/app.js", "/lib/i18n.js", "/lib/api.js",
-                    "/views/memories.js", "/views/topics.js", "/views/inbox.js",
-                    "/views/graph2d.js", "/views/governance.js", "/views/settings.js",
+                    "/views/agents.js", "/views/memories.js", "/views/topics.js",
+                    "/views/inbox.js", "/views/graph2d.js", "/views/governance.js", "/views/settings.js",
                 ]
                 for asset in expected_assets:
                     with opener.open(base + asset, timeout=5) as resp:
@@ -392,6 +392,152 @@ finally:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=3)
+
+    def test_agent_mount_unmount_enforcement(self) -> None:
+        """Unmounting a client in Agent Mount Manager immediately blocks its /v1/* requests without deleting its token."""
+        with tempfile.TemporaryDirectory() as tmp:
+            store = MemoryStore(DatabaseManager(Path(tmp) / "memory.sqlite3"))
+            tm = TokenManager(store)
+            admin_tok = tm.issue_token(role="admin", client_name="admin-ui")["token"]
+            cursor_tok = tm.issue_token(role="contributor", client_name="cursor", machine="local")["token"]
+            srv = MemoryDaemonServer(("127.0.0.1", 0), store)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                base = f"http://127.0.0.1:{srv.server_address[1]}"
+                admin_cli = MemoryHttpClient(base, token=admin_tok)
+                cursor_cli = MemoryHttpClient(base, token=cursor_tok)
+
+                # Mounted by default -> cursor can capture
+                cap1 = cursor_cli.request("POST", "/v1/inbox/capture", {"content": "Mounted note 1", "scope": "personal"})
+                self.assertGreater(cap1["id"], 0)
+
+                # Unmount cursor via governance -> immediate 403 client_unmounted
+                admin_cli.request("PUT", "/v1/governance", {"clients": {"cursor": {"included": False}}})
+                with self.assertRaises(HttpClientError) as ctx:
+                    cursor_cli.request("POST", "/v1/inbox/capture", {"content": "Should fail", "scope": "personal"})
+                self.assertEqual(ctx.exception.status_code, 403)
+                self.assertEqual(ctx.exception.error_code, "client_unmounted")
+                # Admin still works fine
+                st = admin_cli.request("GET", "/v1/status")
+                self.assertIn("runtime", st)
+                self.assertTrue(st["token_id"].startswith("tok_"))
+
+                # Re-mount cursor -> same token resumes immediately!
+                admin_cli.request("PUT", "/v1/governance", {"clients": {"cursor": {"included": True}}})
+                cap2 = cursor_cli.request("POST", "/v1/inbox/capture", {"content": "Resumed note 2", "scope": "personal"})
+                self.assertGreater(cap2["id"], cap1["id"])
+            finally:
+                srv.shutdown()
+                srv.shutdown_clean()
+                srv.server_close()
+
+    def test_cli_bootstrap_token_and_flexible_data_dir_and_friendly_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # --data-dir AFTER subcommand works seamlessly
+            r1 = subprocess.run(
+                [sys.executable, "-m", "llm_memory.clients.cli", "token", "bootstrap", "--data-dir", tmp],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+            )
+            boot_data = json.loads(r1.stdout)
+            self.assertTrue(boot_data["token"].startswith("lm2_"))
+            self.assertEqual(boot_data["role"], "admin")
+
+            # Secret capture prints clean [BLOCKED] message, NO Python Traceback
+            r2 = subprocess.run(
+                [sys.executable, "-m", "llm_memory.clients.cli", "capture", "sk-1234567890abcdefghijklmnop", "--data-dir", tmp],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(r2.returncode, 1)
+            self.assertIn("Content blocked", r2.stderr)
+            self.assertNotIn("Traceback", r2.stderr)
+
+            # Nonexistent migrate file prints clean [ERROR] message, NO Python Traceback
+            r3 = subprocess.run(
+                [sys.executable, "-m", "llm_memory.clients.cli", "migrate", "--v1-db", str(Path(tmp) / "missing.db"), "--data-dir", tmp],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(r3.returncode, 1)
+            self.assertIn("[ERROR]", r3.stderr)
+            self.assertNotIn("Traceback", r3.stderr)
+
+    def test_readonly_session_discover_and_selective_import(self) -> None:
+        from llm_memory.core.inbox import InboxService
+        from llm_memory.core.session_scanner import discover_local_sessions, import_selected_sessions
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp) / "logs"
+            logs_dir.mkdir()
+            s1 = logs_dir / "chat_billing.jsonl"
+            s1.write_text(
+                "\n".join([
+                    json.dumps({"role": "user", "cwd": "/work/billing-app", "text": "Billing 数据库统一使用 PostgreSQL 16"}),
+                    json.dumps({"role": "assistant", "text": "好的"}),
+                    json.dumps({"role": "user", "text": "临时测试密钥 sk-1234567890abcdefghijklmnop 勿存"}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            discovered = discover_local_sessions(agent_filter="custom", custom_dir=str(logs_dir), limit=10)
+            self.assertEqual(len(discovered), 1)
+            self.assertEqual(discovered[0]["workspace"], "billing-app")
+            self.assertIn("PostgreSQL 16", discovered[0]["title"])
+
+            store = MemoryStore(DatabaseManager(Path(tmp) / "memory.sqlite3"))
+            inbox = InboxService(store)
+            r1 = import_selected_sessions(store, inbox, [discovered[0]["key"]], mode="inbox", custom_dir=str(logs_dir))
+            self.assertEqual(r1["sessions_imported"], 1)
+            self.assertEqual(r1["enqueued"], 1)
+            self.assertEqual(r1["blocked"], 1)
+            self.assertEqual(r1["duplicates"], 0)
+
+            # Re-importing the exact same session is idempotent (0 new duplicates)
+            r2 = import_selected_sessions(store, inbox, [discovered[0]["key"]], mode="inbox", custom_dir=str(logs_dir))
+            self.assertEqual(r2["enqueued"], 0)
+            self.assertEqual(r2["duplicates"], 1)
+
+            # DeepSeek Harness (dsh) discovery via DSH_HOME (both v4 jsonl + projcache + workspace.json)
+            dsh_home = Path(tmp) / "fake_dsh"
+            ws_dir = dsh_home / "sessions" / "--demo-app--" / "session-11111111-aaaa"
+            ws_dir.mkdir(parents=True)
+            (ws_dir / "session.v4.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"type": "session", "version": 4, "id": "session-11111111-aaaa", "cwd": "/work/demo/app", "delegationDepth": 0}),
+                    json.dumps({"type": "session/title", "data": {"title": "排查缓存失效问题"}}),
+                    json.dumps({"type": "user/message", "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "帮我排查 Redis 缓存失效原因"}]}}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (dsh_home / "storages").mkdir(parents=True)
+            (dsh_home / "storages" / "workspace.json").write_text(
+                json.dumps({"tables": {"workspaces": {"w1": {"path": "/work/demo/app", "title": "demo-app"}}}}),
+                encoding="utf-8",
+            )
+            old_dsh = os.environ.get("DSH_HOME")
+            os.environ["DSH_HOME"] = str(dsh_home)
+            try:
+                dsh_found = discover_local_sessions(agent_filter="dsh", limit=10)
+                self.assertEqual(len(dsh_found), 1)
+                self.assertEqual(dsh_found[0]["agent"], "dsh")
+                self.assertEqual(dsh_found[0]["title"], "排查缓存失效问题")
+                self.assertEqual(dsh_found[0]["workspace"], "demo-app")
+                r_dsh = import_selected_sessions(store, inbox, [dsh_found[0]["key"]], mode="inbox")
+                self.assertEqual(r_dsh["sessions_imported"], 1)
+                self.assertEqual(r_dsh["enqueued"], 1)
+            finally:
+                if old_dsh is None:
+                    os.environ.pop("DSH_HOME", None)
+                else:
+                    os.environ["DSH_HOME"] = old_dsh
 
 
 if __name__ == "__main__":

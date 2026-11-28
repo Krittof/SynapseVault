@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from .. import __version__
 from ..core.auth import AuthError, TokenManager, TokenRecord
+from ..core.automation import AutomationManager
 from ..core.db import DatabaseManager
 from ..core.inbox import InboxService
 from ..core.platform_paths import (
@@ -61,12 +62,20 @@ _STATIC_MIME = {
 
 
 def rss_mb() -> float | None:
-    """Best-effort current process resident/private memory in MiB (zero external deps)."""
+    """Best-effort current process private/resident memory in MiB (zero external deps)."""
     try:
+        rss_anon: float | None = None
+        vm_rss: float | None = None
         with open("/proc/self/status", "r", encoding="utf-8") as fh:
             for line in fh:
-                if line.startswith("VmRSS:"):
-                    return round(int(line.split()[1]) / 1024.0, 2)
+                if line.startswith("RssAnon:"):
+                    rss_anon = round(int(line.split()[1]) / 1024.0, 2)
+                elif line.startswith("VmRSS:"):
+                    vm_rss = round(int(line.split()[1]) / 1024.0, 2)
+        if rss_anon is not None:
+            return rss_anon
+        if vm_rss is not None:
+            return vm_rss
     except OSError:
         pass
     if os.name == "nt":
@@ -93,6 +102,13 @@ def rss_mb() -> float | None:
             h = k32.GetCurrentProcess()
             if psapi.GetProcessMemoryInfo(h, ctypes.byref(pmc), pmc.cb):
                 return round(pmc.PrivateUsage / (1024.0 * 1024.0), 2)
+        except Exception:
+            pass
+    if sys.platform == "darwin":
+        try:
+            import resource
+
+            return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0), 2)
         except Exception:
             pass
     return None
@@ -253,6 +269,7 @@ class MemoryDaemonServer(ThreadingHTTPServer):
             else AdaptiveRetriever(store, relations=self.relations, embedding_provider=live_prov)
         )
         self.dsh = DshCompatBridge(store, self.retriever, self.inbox)
+        self.automation = AutomationManager(store, self.inbox)
         self.web_console_dir = web_console_dir if web_console_dir is not None else WEB_CONSOLE_DIR
         self._observer_lock = threading.Lock()
         self._optional_plugins: dict[str, Any] = {}
@@ -287,6 +304,10 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         }
 
     def shutdown_clean(self) -> None:
+        try:
+            self.automation.stop()
+        except Exception:
+            pass
         try:
             self.retriever.close()
         except Exception:
@@ -374,6 +395,18 @@ class _DaemonHandler(BaseHTTPRequestHandler):
             self._send_error_json(exc.status_code, exc.error_code, str(exc))
             return
 
+        # Enforce Agent Mount Manager: unmounted non-admin clients are immediately blocked on /v1/*
+        if path.startswith("/v1/") and tok.role != "admin":
+            from ..core.governance import is_record_included, load_governance
+
+            if not is_record_included(load_governance(self.server.store), source_client=tok.client_name, machine=tok.machine):
+                self._send_error_json(
+                    403,
+                    "client_unmounted",
+                    f"Agent '{tok.client_name}' is currently unmounted. Re-enable it in the Agent Mount Manager.",
+                )
+                return
+
         ctx = RequestContext(server=self.server, method=method, path=path, qs=qs, token=tok, read_json=self._read_json)
         try:
             for router in self.server.routers:
@@ -455,6 +488,7 @@ def run_daemon(
                     "origin": f"http://{bound_host}:{bound_port}",
                     "db_path": str(actual_db),
                     "connection_file": str(default_connection_path(ddir)),
+                    "webui_token_cmd": "python -m llm_memory.clients.cli token bootstrap",
                     "pid": os.getpid(),
                     "version": __version__,
                 },

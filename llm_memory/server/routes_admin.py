@@ -71,12 +71,42 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
     # --- Governance & Pause ---
     if path == "/v1/governance" and method == "GET":
         tokens.authorize(tok, "governance_manage")
+        sessions = store.list_source_sessions(limit=100)
+        ws_map: dict[str, dict[str, Any]] = {
+            "personal": {"scope": "personal", "workspace_name": "personal", "sessions": [], "memories_active": 0, "inbox_pending": 0}
+        }
+        with store.db.read() as conn:
+            for r in conn.execute(
+                "SELECT scope, SUM(CASE WHEN status='active' AND suppressed=0 THEN 1 ELSE 0 END) AS active "
+                "FROM memories GROUP BY scope"
+            ).fetchall():
+                sc = str(r["scope"] or "personal")
+                ws_map.setdefault(sc, {"scope": sc, "workspace_name": sc[8:] if sc.startswith("project:") else sc, "sessions": [], "memories_active": 0, "inbox_pending": 0})
+                ws_map[sc]["memories_active"] = int(r["active"] or 0)
+            for r in conn.execute(
+                "SELECT scope, COUNT(*) AS pending FROM inbox_events WHERE status='pending' GROUP BY scope"
+            ).fetchall():
+                sc = str(r["scope"] or "personal")
+                ws_map.setdefault(sc, {"scope": sc, "workspace_name": sc[8:] if sc.startswith("project:") else sc, "sessions": [], "memories_active": 0, "inbox_pending": 0})
+                ws_map[sc]["inbox_pending"] = int(r["pending"] or 0)
+        for sess in sessions:
+            sc = str(sess.get("mapped_scope") or "personal")
+            ws_raw = str(sess.get("workspace") or "").strip()
+            ws_label = ws_raw.replace("\\", "/").rstrip("/").split("/")[-1] if ws_raw else (sc[8:] if sc.startswith("project:") else sc)
+            entry = ws_map.setdefault(sc, {"scope": sc, "workspace_name": ws_label, "sessions": [], "memories_active": 0, "inbox_pending": 0})
+            if ws_raw and sc != "personal":
+                entry["workspace_name"] = ws_label
+            title = str(sess.get("title") or "").strip()
+            if title and title not in entry["sessions"]:
+                entry["sessions"].append(title)
+        workspaces = [ws_map["personal"]] + sorted((v for k, v in ws_map.items() if k != "personal"), key=lambda x: x["workspace_name"].lower())
         return 200, {
             "ok": True,
             "data": {
                 "policy": load_governance(store),
                 "sources": store.list_known_sources(),
-                "sessions": store.list_source_sessions(limit=50),
+                "sessions": sessions,
+                "workspaces": workspaces,
             },
         }
 
@@ -237,6 +267,71 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
 
         body = ctx.read_json()
         return 200, {"ok": True, "data": verify_backup(str(body.get("backup_path") or ""), passphrase=body.get("passphrase"))}
+
+    # --- Local Agent Historical Session Discovery & Selective Import (strictly read-only) ---
+    if path == "/v1/sessions/discover" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.session_scanner import discover_local_sessions
+
+        agent_f = (ctx.qs.get("agent") or [None])[0]
+        custom_d = (ctx.qs.get("custom_dir") or [None])[0]
+        lim = int((ctx.qs.get("limit") or ["120"])[0])
+        sessions, detected_roots = discover_local_sessions(
+            agent_filter=agent_f,
+            custom_dir=custom_d,
+            extra_roots=s.automation.extra_scan_roots,
+            limit=lim,
+            include_roots=True,
+        )
+        return 200, {
+            "ok": True,
+            "data": {
+                "sessions": sessions,
+                "detected_roots": detected_roots,
+                "extra_scan_roots": s.automation.extra_scan_roots,
+            },
+        }
+
+    if path == "/v1/sessions/import" and method == "POST":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.session_scanner import import_selected_sessions
+
+        body = ctx.read_json()
+        res = import_selected_sessions(
+            store,
+            s.inbox,
+            list(body.get("keys") or []),
+            mode=str(body.get("mode") or "inbox"),
+            custom_dir=body.get("custom_dir") or None,
+            extra_roots=s.automation.extra_scan_roots,
+        )
+        return 200, {"ok": True, "data": res}
+
+    # --- Automation: Incremental Auto-Watcher + Cloud/Local LLM Auto-Curator ---
+    if path == "/v1/config/automation" and method == "GET":
+        tokens.authorize(tok, "embedding_config")
+        return 200, {"ok": True, "data": s.automation.public_config()}
+
+    if path == "/v1/config/automation" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "embedding_config")
+        body = ctx.read_json()
+        return 200, {"ok": True, "data": s.automation.update_config(body)}
+
+    if path == "/v1/config/automation/test-llm" and method == "POST":
+        tokens.authorize(tok, "embedding_config")
+        body = ctx.read_json()
+        return 200, {"ok": True, "data": s.automation.test_llm_connection(body)}
+
+    if path == "/v1/config/automation/run-now" and method == "POST":
+        tokens.authorize(tok, "embedding_config")
+        body = ctx.read_json()
+        action = str(body.get("action") or "both").strip().lower()
+        out: dict[str, Any] = {"action": action}
+        if action in ("watch", "both"):
+            out["watch"] = s.automation.run_watch_once()
+        if action in ("curate", "both"):
+            out["curate"] = s.automation.run_curate_once(scope=body.get("scope") or None)
+        return 200, {"ok": True, "data": out}
 
     # --- Optional Persona Observer (Default OFF -> zero import, zero sidecar, 409) ---
     if path == "/v1/optional/persona-observer/toggle" and method == "GET":

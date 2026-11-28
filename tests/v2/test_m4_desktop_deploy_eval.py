@@ -124,8 +124,11 @@ console.log(JSON.stringify({{
         self.assertIn("--headless", ps1_txt)
         self.assertIn("127.0.0.1", ps1_txt)
 
-        # Verify PowerShell parser accepts install.ps1 with zero syntax errors
-        if subprocess.run(["where", "powershell"], capture_output=True).returncode == 0:
+        # Verify PowerShell parser on Windows (cross-platform shutil.which check)
+        import os
+        import shutil
+
+        if os.name == "nt" and shutil.which("powershell"):
             chk = subprocess.run(
                 [
                     "powershell",
@@ -138,6 +141,12 @@ console.log(JSON.stringify({{
                 timeout=15,
             )
             self.assertEqual(chk.returncode, 0, chk.stderr)
+
+        # Verify bash syntax on POSIX/WSL when bash is available (and ensure LF line endings)
+        self.assertNotIn(b"\r", sh.read_bytes(), "deploy/install.sh must use LF line endings for Linux/macOS")
+        if os.name != "nt" and shutil.which("bash"):
+            chk_sh = subprocess.run(["bash", "-n", str(sh)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(chk_sh.returncode, 0, chk_sh.stderr)
 
         sh_txt = sh.read_text(encoding="utf-8")
         self.assertIn("systemd", sh_txt)

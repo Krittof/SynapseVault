@@ -1,11 +1,33 @@
+# Python
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Runtime Vault Data & Credentials (NEVER commit!)
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
 *.lock
 *.dpapi
+*.token
+*.llmmem.bak
+daemon_connection.json
+embed_config.json
+automation_config.json
 .env
+.env.*
+trial-data/
+
+# Node / Electron viewer
 node_modules/
-dist/
-build/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

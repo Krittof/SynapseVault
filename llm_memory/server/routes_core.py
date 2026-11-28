@@ -26,16 +26,24 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
 
     if path == "/v1/status" and method == "GET":
         tokens.authorize(tok, "status")
+        from pathlib import Path
+        import sys
         from .daemon import rss_mb
 
         info = store.meta()
         info["version"] = __version__
         info["rss_mb"] = rss_mb()
+        info["token_id"] = tok.token_id
         info["token_role"] = tok.role
         info["token_client"] = tok.client_name
         info["token_machine"] = tok.machine
         info["allowed_scopes"] = list(tok.allowed_scopes)
         info["embedding"] = s.public_embed_config()
+        if tok.role == "admin":
+            info["runtime"] = {
+                "python_exe": sys.executable,
+                "repo_root": str(Path(__file__).resolve().parent.parent.parent),
+            }
         return 200, {"ok": True, "data": info}
 
     if path == "/v1/search" and method == "POST":

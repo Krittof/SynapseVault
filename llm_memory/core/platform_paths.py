@@ -7,7 +7,6 @@ with pure Python 3.11+ standard library and zero hardcoded personal paths.
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -67,6 +66,7 @@ def default_connection_path(data_dir: str | Path | None = None) -> Path:
 def _dpapi_crypt(data: bytes, *, decrypt: bool = False) -> bytes:
     if os.name != "nt":
         raise RuntimeError("Windows DPAPI is only available on Windows")
+    from ctypes import wintypes
 
     class _DataBlob(ctypes.Structure):
         _fields_ = [

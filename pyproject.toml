@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synapsevault"
+version = "2.0.0"
+description = "SynapseVault — Local-first, pure Python 3.11+ stdlib unified memory vault for multi-Agent AI workflows (Cursor, Codex, Claude Code, DeepSeek Harness, Antigravity, MCP)."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["ai-agent", "mcp", "memory", "sqlite", "fts5", "local-first", "cursor", "codex", "claude"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.scripts]
+synapsevault = "llm_memory.clients.cli:main"
+synapsevault-mcp = "llm_memory.clients.mcp_stdio:main"
+
+[tool.setuptools.packages.find]
+include = ["llm_memory*", "optional*", "migration*"]

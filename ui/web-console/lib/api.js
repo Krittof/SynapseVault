@@ -1,8 +1,9 @@
 /**
- * Shared ApiClient(baseUrl, token), i18n helper, and `?` help popover utility.
+ * Shared ApiClient(baseUrl, token), i18n helper, friendly error localizer, dialog & `?` help popover.
  * Reusable across Track 1 loopback daemon and future Track 2 Remote Hub.
  */
 import { I18N } from './i18n.js';
+export { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, buildMcpSnippet, getAgentModes } from './snippets.js';
 
 export class ApiClient {
   constructor(baseUrl = '', token = '') {
@@ -38,7 +39,9 @@ export const state = {
   lang: localStorage.getItem('llmmem.lang') || 'zh',
   api: new ApiClient(window.location.origin, sessionStorage.getItem('llmmem.token') || ''),
   status: null,
-  activeTab: 'memories',
+  activeTab: 'agents',
+  lastIssuedToken: '',
+  lastIssuedClient: '',
 };
 
 export function t(path) {
@@ -50,11 +53,43 @@ export function t(path) {
   return cur || path;
 }
 
+export function friendlyError(err) {
+  const msg = String((err && err.message) || err || '');
+  const code = (err && err.code) || '';
+  const zh = state.lang === 'zh';
+  if (code === 'content_blocked' || msg.includes('Content blocked by safety policy')) {
+    const m = msg.match(/\(([^)]+)\)/);
+    const rule = m ? m[1] : 'secret';
+    return zh
+      ? `内容包含疑似密钥/敏感凭据（拦截规则：${rule}），已自动拒绝写入。请移除密钥或 Token 后再保存。`
+      : `Blocked by safety policy (rule: ${rule}). Please remove any API key, token, or secret before saving.`;
+  }
+  if (err && err.status === 401) return t('common.authFailed');
+  if (code === 'client_unmounted') {
+    return zh ? '该 Agent 当前已在「Agent 挂载」面板暂停挂载。' : msg;
+  }
+  if (msg.includes('url is required')) {
+    return zh ? '请先填写 Tier 1A 的 Embedding API 地址（URL）后再测试连通性。' : msg;
+  }
+  if (msg.includes('Embedding URL must be configured')) {
+    return zh ? '当前尚未配置向量模型（Tier 1A 地址或 Tier 1B 本地路径），请先保存配置后再补齐。' : msg;
+  }
+  if (msg.includes('llama_server and model_path are required')) {
+    return zh ? '请先填写本机 llama-server 可执行文件路径与 GGUF 模型路径。' : msg;
+  }
+  if (msg.includes('llm_url is required') || msg.includes('llm_url must be configured')) {
+    return zh ? '请先填写云端/本地整理模型的 Chat Completions API 地址（例如 https://api.deepseek.com/v1/chat/completions）。' : msg;
+  }
+  return msg;
+}
+
 export function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (k === 'className') node.className = v;
     else if (k === 'text') node.textContent = v;
+    else if (k === 'checked') node.checked = Boolean(v);
+    else if (k === 'disabled') node.disabled = Boolean(v);
     else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
     else if (v !== null && v !== undefined) node.setAttribute(k, String(v));
   }
@@ -63,6 +98,26 @@ export function el(tag, attrs = {}, children = []) {
     node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch);
   }
   return node;
+}
+
+export function openDialog(title, bodyNodes) {
+  const modal = document.getElementById('dialogModal');
+  const box = document.getElementById('dialogContent');
+  box.innerHTML = '';
+  box.appendChild(
+    el('div', { className: 'row-between', style: 'margin-bottom:10px;' }, [
+      el('h3', { text: title, style: 'margin:0;' }),
+      el('button', { type: 'button', className: 'btn btn-sm', text: '×', onClick: closeDialog }),
+    ]),
+  );
+  for (const n of Array.isArray(bodyNodes) ? bodyNodes : [bodyNodes]) {
+    if (n) box.appendChild(n);
+  }
+  modal.classList.remove('hidden');
+}
+
+export function closeDialog() {
+  document.getElementById('dialogModal')?.classList.add('hidden');
 }
 
 export function helpIcon(helpKey) {
@@ -76,8 +131,8 @@ export function helpIcon(helpKey) {
       const pop = document.getElementById('helpPopover');
       pop.textContent = t(`help.${helpKey}`);
       const rect = btn.getBoundingClientRect();
-      pop.style.left = `${Math.min(window.innerWidth - 360, Math.max(12, rect.left))}px`;
-      pop.style.top = `${Math.min(window.innerHeight - 160, rect.bottom + 8)}px`;
+      pop.style.left = `${Math.min(window.innerWidth - 375, Math.max(12, rect.left))}px`;
+      pop.style.top = `${Math.min(window.innerHeight - 170, rect.bottom + 8)}px`;
       pop.classList.remove('hidden');
     },
   });
@@ -90,7 +145,7 @@ export function showToast(msg) {
   box.textContent = msg;
   box.classList.remove('hidden');
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => box.classList.add('hidden'), 3200);
+  toastTimer = setTimeout(() => box.classList.add('hidden'), 3600);
 }
 
 export async function copyText(text) {
@@ -98,6 +153,6 @@ export async function copyText(text) {
     await navigator.clipboard.writeText(text);
     showToast(t('common.copied'));
   } catch {
-    showToast('Copy failed — select manually');
+    showToast(t('common.copyFailed'));
   }
 }

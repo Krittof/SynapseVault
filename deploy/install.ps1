@@ -48,9 +48,12 @@ $env:PYTHONPATH = $RepoRoot
 Write-Host "[OK] SQLite v2 vault initialized."
 
 # 4. Generate headless launcher command using conhost.exe --headless (zero console flash)
-$launcherCmd = "conhost.exe --headless `"$pyPath`" -m llm_memory.clients.cli --data-dir `"$DataDir`" daemon --host 127.0.0.1 --port $Port"
-Write-Host "[INFO] Headless daemon command:"
+$launcherCmd = "cmd /c `"set PYTHONPATH=$RepoRoot&& conhost.exe --headless `"`"$pyPath`"`" -m llm_memory.clients.cli --data-dir `"`"$DataDir`"`" daemon --host 127.0.0.1 --port $Port`""
+$tokenCmd = "`$env:PYTHONPATH=`"$RepoRoot`"; `"$pyPath`" -m llm_memory.clients.cli --data-dir `"$DataDir`" token bootstrap"
+Write-Host "[INFO] Headless daemon command (works from any folder):"
 Write-Host "       $launcherCmd"
+Write-Host "[INFO] Get your first WebUI Admin Token:"
+Write-Host "       $tokenCmd"
 
 if ($RegisterTask) {
     $action = New-ScheduledTaskAction `
