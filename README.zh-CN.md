@@ -124,6 +124,38 @@ python -m llm_memory.clients.cli token bootstrap
 
 ---
 
+## 让 AI Agent 一键自动部署与挂载的提示词
+
+不想自己手动敲命令和改配置文件？直接把下面这段提示词复制发给你的 **Cursor / Claude Code / Codex / Antigravity / DeepSeek Harness (`dsh`)**，让它帮你完成部署、验证和挂载：
+
+````markdown
+请帮我在本机部署并挂载 SynapseVault（https://github.com/Krittof/SynapseVault），严格按以下步骤执行：
+
+1. **检查环境**：确认本机 Python >= 3.11（`python --version` 或 `python3 --version`），并记录该 Python 可执行文件的**绝对路径**。
+2. **拉取并自检**：将 `https://github.com/Krittof/SynapseVault.git` 克隆到一个独立项目目录（不要散落在系统目录），运行 `python -m unittest discover -s tests/v2 -v` 确认全部测试通过。
+3. **启动本地回环服务**：先检查 `http://127.0.0.1:8775/v1/health` 是否已在运行；若未运行，启动本地守护进程（`python -m llm_memory.clients.cli daemon --port 8775`），并询问我是否需要用 `deploy/install.ps1`（Windows）或 `deploy/install.sh`（Linux/macOS）注册开机静默自启。
+4. **签发最小权限令牌**：为当前客户端签发专用 Scoped Token（`python -m llm_memory.clients.cli token issue --role contributor --client <当前客户端名> --machine local --scopes "*"`；若是 `dsh` 方式 A 则加 `--allow-dsh-host`）。注意不要在总结输出中明文泄露密钥。
+5. **无损合并挂载配置**：修改客户端配置文件前**先自动备份原文件**，务必采用**合并（merge）而非覆盖**（绝不能清掉我原有的其他 MCP 工具或配置），且 `command` 与 `PYTHONPATH` 均填写**绝对路径**：
+   - 先询问我选择哪种接入模式：**方式 A**（每轮自动注入：`hook-inject` / `dsh` 宿主桥）、**方式 B**（标准 MCP 工具 `llm_memory.clients.mcp_stdio`）或 **方式 A + B 同时启用（推荐）**；
+   - 经我确认后，将配套的自动召回/捕获规则追加到对应规则文件（`AGENTS.md` / `CLAUDE.md` / `.cursor/rules/llm-memory.mdc` / 全局规则）。
+6. **连通性验证与交付**：验证 `/v1/health` 及 `hook-inject` 或 `memory_status` 正常返回，告诉我 WebUI 地址（`http://127.0.0.1:8775/`）以及获取管理员登录令牌的命令（`python -m llm_memory.clients.cli token bootstrap`）。全程严禁修改或删除我原有的任何历史会话日志。
+````
+
+### 常见部署卡点与解决办法
+
+| 卡点 / 报错现象 | 常见原因 | 解决办法 |
+| --- | --- | --- |
+| 启动 MCP / Hook 报 `No module named llm_memory` | IDE 拉起子进程时工作目录不在仓库根路径，缺少 `PYTHONPATH`。 | 在配置的 `env` 里填写仓库根目录的**绝对路径** `PYTHONPATH`，或在仓库内执行一次 `pip install --no-deps -e .`。 |
+| 报找不到 `python` 或命中了旧版 Python（< 3.11） | 图形界面 IDE 子进程常常不继承终端的 `PATH` / conda / pyenv。 | `command` 务必填写 Python 3.11+ 可执行文件的**完整绝对路径**（WebUI 模板会自动帮你填好）。 |
+| 启动守护进程报 `Another llm-memory daemon instance is already running` 或端口被占用 | 已有实例持有 `daemon.lock`，或 `8775` 被其他程序占用。 | 先访问 `http://127.0.0.1:8775/v1/health` 确认是否已启动；若端口冲突，改用 `--port 8776` 并同步修改客户端 `--origin`。 |
+| 报 `HTTP 401 Unauthorized` 或 `HTTP 403 client_unmounted` | 令牌填错/已吊销，或在 WebUI 中把该 Agent 开关暂时关掉了。 | `401` 需重新签发并粘贴有效 Token；`403 client_unmounted` 只需去 WebUI「Agent 挂载」把绿色开关重新拨开即可秒恢复。 |
+| Windows 执行 `.\deploy\install.ps1` 被拦截（`ExecutionPolicy`） | Windows 默认禁止运行未签名 PowerShell 脚本。 | 改用：`powershell -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Port 8775 -RegisterTask`。 |
+| Linux / macOS 执行 `deploy/install.sh` 报 `Permission denied` | 下载或检出后缺少可执行权限。 | 先执行 `chmod +x ./deploy/install.sh`，再运行 `./deploy/install.sh --port 8775 --register-service`。 |
+| 挂载后发现原来配好的其他 MCP 工具消失了 | Agent 编辑 `mcp.json` / `settings.json` / `config.toml` 时直接整文件覆盖。 | 从 `.bak` 备份恢复，只将 `llm-memory-local` 这一项合并进原有 `mcpServers` / `hooks` 节点。 |
+| 未装 `zstandard` 时读取 `dsh` 的 `.jsonl.zstd` 历史较精简 | 核心保持纯 Python 标准库，无 `zstandard` 时自动回退只读 `session_projcache/*.json`。 | 可选安装 `pip install zstandard`（或升级至 Python 3.14+ 自带 `compression.zstd`）以流式读取完整多帧 `.zstd` 日志。 |
+
+---
+
 ## 跨系统兼容性
 
 | 操作系统 | 核心守护进程 | 凭据保护 | 开机自启脚本 | 实测状态 |

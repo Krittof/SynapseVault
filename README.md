@@ -127,6 +127,38 @@ python -m llm_memory.clients.cli token bootstrap
 
 ---
 
+## One-Click Agent Deploy & Mount Prompt
+
+Copy and paste the prompt below directly into **Cursor**, **Claude Code**, **Codex**, **Antigravity**, or **DeepSeek Harness (`dsh`)** to let your AI assistant deploy, verify, and mount SynapseVault automatically:
+
+````markdown
+Help me deploy and mount SynapseVault (https://github.com/Krittof/SynapseVault) locally on my machine. Follow these steps strictly:
+
+1. **Environment check**: Verify Python >= 3.11 (`python --version` or `python3 --version`) and capture the absolute path of the Python executable.
+2. **Clone & verify**: Clone `https://github.com/Krittof/SynapseVault.git` into a dedicated folder (do not scatter files into system directories), then run `python -m unittest discover -s tests/v2 -v` to confirm all tests pass.
+3. **Start loopback daemon**: Check if `http://127.0.0.1:8775/v1/health` is already live. If not, start the loopback daemon (`python -m llm_memory.clients.cli daemon --port 8775`, or register auto-start via `deploy/install.ps1` on Windows / `deploy/install.sh` on Linux/macOS after asking me).
+4. **Issue least-privilege token**: Issue a scoped token for THIS client (`python -m llm_memory.clients.cli token issue --role contributor --client <client-name> --machine local --scopes "*"`; add `--allow-dsh-host` if mounting `dsh`). Never echo raw tokens back in chat logs unnecessarily.
+5. **Non-destructive mount**: Back up my existing client config before editing, then **merge** (never overwrite other MCP servers or settings!) the SynapseVault config using absolute paths for both `python` and `PYTHONPATH`:
+   - Choose my preferred mode (ask me first if unclear): **Mode A** (Auto-Inject hook via `hook-inject` / `dsh` host bridge), **Mode B** (Standard MCP `llm_memory.clients.mcp_stdio`), or **Mode A + B** (recommended).
+   - Also append the short Auto-Recall / Auto-Capture rule snippet to my client's rules file (`AGENTS.md` / `CLAUDE.md` / `.cursor/rules/llm-memory.mdc` / Global Rules) if I approve.
+6. **Verify & report**: Verify `/v1/health`, run a quick smoke check via `hook-inject` or `memory_status`, and tell me the WebUI URL (`http://127.0.0.1:8775/`) plus how to retrieve the admin token (`python -m llm_memory.clients.cli token bootstrap`). Do NOT modify or delete any of my historical chat logs.
+````
+
+### Common Deployment Pitfalls & Fixes
+
+| Pitfall / Symptom | Root Cause | Solution |
+| --- | --- | --- |
+| `No module named llm_memory` when MCP / Hook launches | IDE spawns `python` outside the repo directory without `PYTHONPATH`. | Set `PYTHONPATH` to the **absolute repo path** in `env`, or run `pip install --no-deps -e .` once inside the repo. |
+| `python` not found or wrong Python (< 3.11) in MCP subprocess | GUI IDEs often do not inherit your shell `PATH` / conda / pyenv. | Always use the **absolute path** to your Python 3.11+ executable (auto-filled in WebUI templates). |
+| Daemon fails to start (`Another llm-memory daemon instance is already running` or port in use) | An instance already owns `daemon.lock`, or another service uses `8775`. | Check `http://127.0.0.1:8775/v1/health` first; if another app uses `8775`, switch to `--port 8776` and update `--origin` in client configs. |
+| `HTTP 401 Unauthorized` or `HTTP 403 client_unmounted` | Wrong/revoked token, or the Agent toggle was paused in WebUI. | Re-issue a scoped token for `401`; for `403 client_unmounted`, simply flip the Agent's switch back **ON** in **Agent Mounts** (no re-paste needed). |
+| PowerShell blocks `deploy\install.ps1` (`ExecutionPolicy`) | Windows default script execution restriction. | Run `powershell -ExecutionPolicy Bypass -File .\deploy\install.ps1 -Port 8775 -RegisterTask`. |
+| Linux / macOS `Permission denied` on `deploy/install.sh` | Executable bit not set after checkout/download. | Run `chmod +x ./deploy/install.sh && ./deploy/install.sh --port 8775 --register-service`. |
+| Existing MCP servers disappeared after agent edit | Agent overwrote `mcp.json` / `settings.json` / `config.toml` instead of merging. | Restore the `.bak` backup and merge only the `llm-memory-local` block into `mcpServers` / `hooks`. |
+| `dsh` `.jsonl.zstd` logs show fewer turns on a clean Python 3.11–3.13 machine | Pure stdlib falls back to `session_projcache/*.json` when `zstandard` is absent. | Optional: install `pip install zstandard` (or use Python 3.14+ stdlib `compression.zstd`) to stream-decompress full multi-frame `.zstd` logs. |
+
+---
+
 ## Cross-Platform Compatibility
 
 | OS | Daemon & Core | Credential Protection | Auto-Start Script | Verified |
