@@ -1,0 +1,18 @@
+[Unit]
+Description=DSHMemory v2 (llm-memory-local) Loopback Memory Daemon
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=__REPO_ROOT__
+Environment=PYTHONPATH=__REPO_ROOT__
+Environment=LLM_MEMORY_DATA_DIR=__DATA_DIR__
+ExecStart=__PYTHON_BIN__ -m llm_memory.clients.cli --data-dir __DATA_DIR__ daemon --host 127.0.0.1 --port __PORT__
+Restart=on-failure
+RestartSec=3
+MemoryMax=128M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

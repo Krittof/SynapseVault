@@ -1,0 +1,12 @@
+# DSHMemory native-desktop bundle layer.
+# Credentials belong in the profile cordis.patch.yml marker region, never here.
+- insert:
+    - id: local-memory-capture
+      name: "@local/dsh-memory-desktop/capture"
+      disabled: true
+    - id: local-memory-host-recall
+      name: "@local/dsh-memory-desktop/recall"
+      disabled: true
+    - id: dsh-memory-desktop-status
+      name: "@local/dsh-memory-desktop"
+      disabled: true

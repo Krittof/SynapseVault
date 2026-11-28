@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSHMemory v2 · llm-memory-local</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <div>
+          <strong id="brandTitle">DSHMemory v2</strong>
+          <span class="muted" id="brandSub">llm-memory-local · 127.0.0.1</span>
+        </div>
+      </div>
+      <div class="topbar-meta" id="statusPills"></div>
+      <div class="topbar-actions">
+        <button class="btn btn-sm" id="langBtn" type="button">EN / 中文</button>
+        <button class="btn btn-sm" id="pauseBtn" type="button"></button>
+        <button class="btn btn-sm btn-ghost" id="tokenBtn" type="button"></button>
+      </div>
+    </header>
+
+    <div class="layout">
+      <nav class="sidebar" id="navTabs" aria-label="Navigation"></nav>
+      <main class="main" id="mainView">
+        <div class="card muted" id="loadingHint">Loading...</div>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="authModal">
+    <div class="modal">
+      <h3 id="authTitle">Connect to Local Daemon</h3>
+      <p class="muted" id="authDesc"></p>
+      <label class="field">
+        <span id="authTokenLabel">Bearer Token</span>
+        <input type="password" id="authTokenInput" placeholder="lm2_..." autocomplete="off" />
+      </label>
+      <div class="row-end">
+        <button class="btn btn-primary" id="authConnectBtn" type="button">Connect</button>
+      </div>
+      <p class="err hidden" id="authErr"></p>
+    </div>
+  </div>
+
+  <div class="popover hidden" id="helpPopover" role="tooltip"></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

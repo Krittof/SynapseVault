@@ -1,0 +1,31 @@
+{
+  "name": "@local/dsh-memory-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local DSHMemory bundle for the native desktop profile. Credentials are not stored in this package.",
+  "type": "module",
+  "main": "./status.mjs",
+  "exports": {
+    ".": "./status.mjs",
+    "./capture": "./capture-entry.mjs",
+    "./recall": "./recall-entry.mjs",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "files": [
+    "status.mjs",
+    "capture-entry.mjs",
+    "recall-entry.mjs",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "license": "UNLICENSED",
+  "engines": {
+    "dsh": "0.2.1-rc.5"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

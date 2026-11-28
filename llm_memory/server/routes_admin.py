@@ -1,0 +1,277 @@
+"""Layer 2: Admin & Governance HTTP routes (/v1/tokens/*, /v1/governance, /v1/pause,
+/v1/persona, /v1/config/embedding/*, /v1/backup/*, /v1/optional/persona-observer/*)."""
+
+from __future__ import annotations
+
+import time
+from typing import Any, TYPE_CHECKING
+
+from ..core.governance import (
+    is_persona_observer_enabled,
+    load_governance,
+    load_persona,
+    save_governance,
+    set_persona_observer_enabled,
+    update_persona,
+)
+from ..core.store import NotFoundError
+
+if TYPE_CHECKING:
+    from .daemon import RequestContext, RouteResult
+
+
+def _lazy_persona_observer(ctx: RequestContext) -> Any:
+    """Lazy-load optional persona_observer ONLY when persona_observer_enabled == 1."""
+    if not is_persona_observer_enabled(ctx.server.store):
+        return None
+    with ctx.server._observer_lock:
+        plugin = ctx.server._optional_plugins.get("persona_observer")
+        if plugin is None:
+            from optional.registry import load_optional_plugin
+
+            plugin = load_optional_plugin("persona_observer", ctx.server.store)
+            ctx.server._optional_plugins["persona_observer"] = plugin
+        return plugin
+
+
+def handle_admin_route(ctx: RequestContext) -> RouteResult:
+    s = ctx.server
+    store = s.store
+    tokens = s.tokens
+    tok = ctx.token
+    method, path = ctx.method, ctx.path
+
+    # --- Scoped Tokens ---
+    if path == "/v1/tokens" and method == "GET":
+        tokens.authorize(tok, "token_manage")
+        return 200, {"ok": True, "data": {"tokens": tokens.list_tokens()}}
+
+    if path == "/v1/tokens" and method == "POST":
+        tokens.authorize(tok, "token_manage")
+        body = ctx.read_json()
+        issued = tokens.issue_token(
+            role=str(body.get("role") or "contributor"),
+            client_name=str(body.get("client_name") or ""),
+            machine=str(body.get("machine") or "local"),
+            allowed_scopes=body.get("allowed_scopes"),
+            allow_dsh_host=bool(body.get("allow_dsh_host", False)),
+            note=str(body.get("note") or ""),
+        )
+        return 201, {"ok": True, "data": issued}
+
+    if path.startswith("/v1/tokens/") and path.endswith("/revoke") and method == "POST":
+        tokens.authorize(tok, "token_manage")
+        tid = path[len("/v1/tokens/") : -len("/revoke")].strip("/")
+        try:
+            revoked = tokens.revoke_token(tid)
+        except KeyError as exc:
+            raise NotFoundError(str(exc)) from None
+        return 200, {"ok": True, "data": revoked}
+
+    # --- Governance & Pause ---
+    if path == "/v1/governance" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        return 200, {
+            "ok": True,
+            "data": {
+                "policy": load_governance(store),
+                "sources": store.list_known_sources(),
+                "sessions": store.list_source_sessions(limit=50),
+            },
+        }
+
+    if path == "/v1/governance" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "governance_manage")
+        body = ctx.read_json()
+        updated = save_governance(store, body, replace=bool(body.get("replace", False)))
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": {"policy": updated, "sources": store.list_known_sources()}}
+
+    if path == "/v1/pause" and method == "POST":
+        tokens.authorize(tok, "pause_manage")
+        body = ctx.read_json()
+        res = store.set_global_pause(bool(body.get("paused", False)))
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
+
+    # --- Lightweight Global Persona Core ---
+    if path == "/v1/persona" and method == "GET":
+        tokens.authorize(tok, "persona_manage")
+        return 200, {"ok": True, "data": load_persona(store)}
+
+    if path == "/v1/persona" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "persona_manage")
+        body = ctx.read_json()
+        updated = update_persona(
+            store,
+            content=body.get("content") if "content" in body else None,
+            blocked_terms=body.get("blocked_terms") if "blocked_terms" in body else None,
+            publish=bool(body["publish"]) if "publish" in body else None,
+            unpublish=bool(body.get("unpublish", False)),
+            locked=bool(body["locked"]) if "locked" in body else None,
+        )
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": updated}
+
+    # --- 3-Tier Embedding Config / Test / Backfill ---
+    if path == "/v1/config/embedding" and method == "GET":
+        tokens.authorize(tok, "embedding_config")
+        return 200, {"ok": True, "data": s.public_embed_config()}
+
+    if path == "/v1/config/embedding" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "embedding_config")
+        from .daemon import save_embed_config
+
+        body = ctx.read_json()
+        new_cfg = dict(s.embed_config)
+        mode = str(body.get("tier_mode") or new_cfg.get("tier_mode") or "tier0").strip().lower()
+        if mode not in ("tier0", "tier1a", "tier1b"):
+            raise ValueError("tier_mode must be 'tier0', 'tier1a', or 'tier1b'")
+        new_cfg["tier_mode"] = mode
+        new_cfg["enabled"] = bool(body.get("enabled", mode != "tier0"))
+        for key in ("url", "model", "model_sha256", "pooling", "llama_server", "model_path"):
+            if key in body and body[key] is not None:
+                new_cfg[key] = str(body[key]).strip()
+        if "dim" in body and body["dim"] is not None:
+            new_cfg["dim"] = int(body["dim"])
+        if "gpu_layers" in body and body["gpu_layers"] is not None:
+            new_cfg["gpu_layers"] = int(body["gpu_layers"])
+        if "resident_local" in body:
+            new_cfg["resident_local"] = bool(body["resident_local"])
+        if "timeout_s" in body and body["timeout_s"] is not None:
+            new_cfg["timeout_s"] = max(0.1, min(float(body["timeout_s"]), 10.0))
+        if body.get("clear_api_key"):
+            new_cfg["api_key"] = ""
+        elif "api_key" in body and body["api_key"]:
+            new_cfg["api_key"] = str(body["api_key"]).strip()
+
+        from ..core.embedder import create_embedding_provider
+
+        new_prov = create_embedding_provider(new_cfg)
+        save_embed_config(store.db_path, new_cfg)
+        s.embed_config = new_cfg
+        s.retriever.embedding_provider = new_prov
+        return 200, {"ok": True, "data": s.public_embed_config()}
+
+    if path == "/v1/config/embedding/test" and method == "POST":
+        tokens.authorize(tok, "embedding_config")
+        body = ctx.read_json()
+        cur = s.embed_config
+        url = str(body.get("url") or cur.get("url") or "").strip()
+        if not url:
+            raise ValueError("url is required to test embedding connectivity")
+        from ..core.embedder import OpenAICompatibleEmbeddingProvider
+
+        t0 = time.perf_counter()
+        probe = OpenAICompatibleEmbeddingProvider(
+            url,
+            model=str(body.get("model") or cur.get("model") or "default").strip() or "default",
+            model_sha256=str(body.get("model_sha256") or cur.get("model_sha256") or "api").strip() or "api",
+            pooling=str(body.get("pooling") or cur.get("pooling") or "api").strip() or "api",
+            api_key=str(body["api_key"]).strip() if body.get("api_key") else str(cur.get("api_key") or ""),
+            timeout_s=min(float(body.get("timeout_s") or 10.0), 15.0),
+        )
+        dim = probe.probe_dimension()
+        return 200, {
+            "ok": True,
+            "data": {
+                "reachable": True, "dim": dim, "fingerprint": probe.fingerprint,
+                "model": probe.model, "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            },
+        }
+
+    if path == "/v1/config/embedding/backfill" and method == "POST":
+        tokens.authorize(tok, "embedding_config")
+        body = ctx.read_json()
+        cur = s.embed_config
+        mode = str(body.get("tier_mode") or cur.get("tier_mode") or "tier0").strip().lower()
+        from ..core.embedder import OpenAICompatibleEmbeddingProvider
+        from ..core.vector_sync import DirectStoreTransport, backfill_with_llama_server, sync_missing_vectors
+
+        transport = DirectStoreTransport(store)
+        if mode == "tier1b" or (body.get("llama_server") and body.get("model_path")):
+            srv_bin = str(body.get("llama_server") or cur.get("llama_server") or "").strip()
+            mdl_path = str(body.get("model_path") or cur.get("model_path") or "").strip()
+            if not srv_bin or not mdl_path:
+                raise ValueError("llama_server and model_path are required for Tier 1B backfill")
+            report = backfill_with_llama_server(
+                transport, llama_server=srv_bin, model_path=mdl_path,
+                scope=body.get("scope") or None,
+                batch_size=int(body.get("batch_size") or 32),
+                max_items=int(body.get("max_items") or 512),
+                gpu_layers=int(body.get("gpu_layers", cur.get("gpu_layers", 99))),
+                pooling=str(body.get("pooling") or "last"),
+            )
+        else:
+            url = str(body.get("url") or cur.get("url") or "").strip()
+            if not url:
+                raise ValueError("Embedding URL must be configured before backfill")
+            prov = OpenAICompatibleEmbeddingProvider(
+                url,
+                model=str(body.get("model") or cur.get("model") or "default").strip() or "default",
+                model_sha256=str(body.get("model_sha256") or cur.get("model_sha256") or "api").strip() or "api",
+                pooling=str(body.get("pooling") or cur.get("pooling") or "api").strip() or "api",
+                api_key=str(body["api_key"]).strip() if body.get("api_key") else str(cur.get("api_key") or ""),
+                timeout_s=min(float(body.get("timeout_s") or 20.0), 30.0),
+            )
+            report = sync_missing_vectors(
+                transport, prov, scope=body.get("scope") or None,
+                batch_size=int(body.get("batch_size") or 32), max_items=int(body.get("max_items") or 512),
+            )
+        return 200, {"ok": True, "data": report}
+
+    # --- Backup ---
+    if path == "/v1/backup/create" and method == "POST":
+        tokens.authorize(tok, "backup_manage")
+        from ..core.backup import create_backup
+
+        body = ctx.read_json()
+        out_path = str(body.get("output_path") or "").strip() or str(
+            store.db_path.parent / "backups" / f"backup-{int(time.time())}.llmmem.bak"
+        )
+        return 200, {"ok": True, "data": create_backup(store, out_path, mode=body.get("mode"), passphrase=body.get("passphrase"))}
+
+    if path == "/v1/backup/verify" and method == "POST":
+        tokens.authorize(tok, "backup_manage")
+        from ..core.backup import verify_backup
+
+        body = ctx.read_json()
+        return 200, {"ok": True, "data": verify_backup(str(body.get("backup_path") or ""), passphrase=body.get("passphrase"))}
+
+    # --- Optional Persona Observer (Default OFF -> zero import, zero sidecar, 409) ---
+    if path == "/v1/optional/persona-observer/toggle" and method == "GET":
+        tokens.authorize(tok, "persona_observer_manage")
+        enabled = is_persona_observer_enabled(store)
+        data: dict[str, Any] = {"enabled": enabled}
+        if enabled:
+            obs = _lazy_persona_observer(ctx)
+            if obs is not None:
+                data["suggestions"] = obs.list_suggestions()
+        return 200, {"ok": True, "data": data}
+
+    if path == "/v1/optional/persona-observer/toggle" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "persona_observer_manage")
+        body = ctx.read_json()
+        if "enabled" not in body or type(body["enabled"]) is not bool:
+            raise ValueError("enabled (boolean) is required")
+        res = set_persona_observer_enabled(store, body["enabled"])
+        if not body["enabled"]:
+            with s._observer_lock:
+                s._optional_plugins.pop("persona_observer", None)
+        return 200, {"ok": True, "data": res}
+
+    if path in ("/v1/optional/persona-observer/scan", "/v1/optional/persona-observer/decide") and method == "POST":
+        tokens.authorize(tok, "persona_observer_manage")
+        obs = _lazy_persona_observer(ctx)
+        if obs is None:
+            return 409, {
+                "ok": False,
+                "error": "feature_disabled",
+                "message": "Optional persona observer is disabled (enable via /v1/optional/persona-observer/toggle first)",
+            }
+        body = ctx.read_json()
+        if path.endswith("/scan"):
+            return 200, {"ok": True, "data": obs.scan(scope=body.get("scope", "personal"))}
+        return 200, {"ok": True, "data": obs.decide(int(body["suggestion_id"]), str(body.get("decision") or ""))}
+
+    return None

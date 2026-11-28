@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src http://127.0.0.1:* http://localhost:* https:; img-src 'self' data:;" />
+  <title>DSHMemory v2 · 3D Semantic Star Map</title>
+  <link rel="stylesheet" href="./vendor/memory-space-3d.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="page-space3d">
+  <header class="d3d-topbar">
+    <div class="d3d-brand">
+      <span class="d3d-logo">✦</span>
+      <div>
+        <div class="d3d-title">DSHMemory v2 · 3D Semantic Star Map</div>
+        <div class="d3d-sub">Decoupled Viewer · Closing this window will NOT stop the local daemon or MCP clients</div>
+      </div>
+    </div>
+    <form id="connect-form" class="d3d-controls">
+      <input id="origin-input" type="url" placeholder="http://127.0.0.1:8775 or https://hub.example" title="Local Daemon or Remote Hub Origin" />
+      <input id="token-input" type="password" placeholder="Bearer Token (reader / admin)" title="Scoped Bearer Token" />
+      <input id="scope-input" type="text" placeholder="Scope (* / personal / project:...)" value="*" title="Scope filter" />
+      <button type="submit" class="d3d-btn primary">Connect</button>
+      <button type="button" id="theme-btn" class="d3d-btn">Theme</button>
+      <span id="conn-badge" class="d3d-badge">Disconnected</span>
+    </form>
+  </header>
+  <main class="d3d-stage">
+    <div id="space3d-panel"></div>
+  </main>
+  <script type="module" src="./renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "llm-memory-desktop-3d",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Decoupled 3D Semantic Star Map Viewer for DSHMemory v2 (llm-memory-local). Connects to the running loopback daemon or a remote Hub without owning daemon lifecycle.",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}
