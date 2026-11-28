@@ -242,6 +242,15 @@ class MemoryDaemonServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
+    def server_bind(self) -> None:
+        # Avoid HTTPServer's blocking socket.getfqdn(host) reverse-DNS lookup on macOS / offline hosts
+        from socketserver import TCPServer
+
+        TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = str(host)
+        self.server_port = int(port)
+
     def __init__(
         self,
         address: tuple[str, int],

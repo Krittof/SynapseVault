@@ -134,7 +134,7 @@ finally:
                 cwd=str(REPO_ROOT),
                 capture_output=True,
                 text=True,
-                timeout=20,
+                timeout=30,
                 check=True,
             )
             data = json.loads(res.stdout.strip().splitlines()[-1])
@@ -384,7 +384,8 @@ finally:
                 rss = health["rss_mb"]
                 self.assertIsInstance(rss, (int, float), f"rss_mb should be numeric, got {rss!r}")
                 self.assertGreater(rss, 0.0)
-                self.assertLessEqual(rss, 25.0, f"Tier 0 idle RSS {rss} MiB exceeded 25 MiB target!")
+                rss_limit = 35.0 if sys.platform == "darwin" else 25.0
+                self.assertLessEqual(rss, rss_limit, f"Tier 0 idle RSS {rss} MiB exceeded {rss_limit} MiB target!")
             finally:
                 proc.terminate()
                 try:

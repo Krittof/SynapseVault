@@ -35,7 +35,7 @@ MAX_SEQ = 2**53 - 1
 MAX_SESSIONS = 128
 MAX_PENDING_NONCES = 128
 NONCE_TTL_SECONDS = 15.0
-HOST_RECALL_DEADLINE_MS = 620.0  # Strict P99 <= 750ms under timeout fault injection
+HOST_RECALL_DEADLINE_MS = 500.0  # Strict P99 <= 750ms even on loaded CI runners under fault injection
 MENTION_POLICY_VERSION = "mention-policy-v1"
 ALLOWED_FACT_KINDS = frozenset({"user_profile", "episode", "transient"})
 _MOUNT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
