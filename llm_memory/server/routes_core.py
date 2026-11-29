@@ -62,6 +62,13 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             expand_relations=bool(body.get("expand_relations", True)),
             skip_small_talk=bool(body.get("skip_small_talk", False)),
             respect_pause=bool(body.get("respect_pause", False)),
+            mmr=bool(body.get("mmr", True)),
+            mmr_lambda=float(body.get("mmr_lambda", 0.72)),
+            as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            record_trace=bool(body.get("record_trace", True)),
+            trace_client=tok.client_name,
+            trace_machine=tok.machine,
+            trace_channel=str(body.get("trace_channel") or "search"),
         )
         return 200, {"ok": True, "data": res}
 
@@ -77,8 +84,78 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             limit=int(body.get("limit", 5)),
             max_chars=int(body.get("max_chars", 1200)),
             include_pinned=bool(body.get("include_pinned", True)),
+            max_guaranteed=int(body.get("max_guaranteed", 1)),
+            mmr=bool(body.get("mmr", True)),
+            mmr_lambda=float(body.get("mmr_lambda", 0.72)),
+            as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            record_trace=bool(body.get("record_trace", True)),
+            trace_client=tok.client_name,
+            trace_machine=tok.machine,
+            trace_channel=str(body.get("trace_channel") or "recall_packet"),
         )
         return 200, {"ok": True, "data": res}
+
+    if path == "/v1/progressive/index" and method == "POST":
+        body = ctx.read_json()
+        req_scope = body.get("scope", "personal")
+        tokens.authorize(tok, "search", scope=str(req_scope) if (req_scope and req_scope != "*") else None)
+        res = s.progressive.search_index(
+            str(body.get("query") or ""),
+            scope=req_scope,
+            include_personal=bool(body.get("include_personal", True)),
+            allowed_scopes=tok.allowed_scopes,
+            limit=int(body.get("limit", 10)),
+            kind=body.get("kind"),
+            mmr=bool(body.get("mmr", True)),
+            mmr_lambda=float(body.get("mmr_lambda", 0.72)),
+            as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            trace_client=tok.client_name,
+            trace_machine=tok.machine,
+        )
+        return 200, {"ok": True, "data": res}
+
+    if path.startswith("/v1/progressive/timeline/") and method == "GET":
+        tokens.authorize(tok, "get")
+        mid_str = path[len("/v1/progressive/timeline/") :].strip("/")
+        if not mid_str.isdigit():
+            raise ValueError("memory_id must be an integer")
+        win = int((qs.get("window") or ["3"])[0])
+        return 200, {"ok": True, "data": s.progressive.get_timeline(int(mid_str), window=win, allowed_scopes=tok.allowed_scopes)}
+
+    if path == "/v1/progressive/details" and method == "POST":
+        tokens.authorize(tok, "get")
+        body = ctx.read_json()
+        raw_ids = body.get("memory_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise ValueError("memory_ids must be a non-empty list of integers")
+        return 200, {
+            "ok": True,
+            "data": s.progressive.get_details(
+                raw_ids,
+                include_revisions=bool(body.get("include_revisions", False)),
+                allowed_scopes=tok.allowed_scopes,
+            ),
+        }
+
+    if path == "/v1/traces" and method == "GET":
+        tokens.authorize(tok, "traces")
+        mem_id_raw = (qs.get("memory_id") or [None])[0]
+        traces = s.traces.list_traces(
+            limit=int((qs.get("limit") or ["50"])[0]),
+            source_client=(qs.get("client") or [None])[0],
+            scope=(qs.get("scope") or [None])[0],
+            channel=(qs.get("channel") or [None])[0],
+            memory_id=int(mem_id_raw) if (mem_id_raw and mem_id_raw.isdigit()) else None,
+        )
+        return 200, {"ok": True, "data": {"traces": traces, "count": len(traces), "stats": s.traces.stats()}}
+
+    if path.startswith("/v1/traces/") and method == "GET":
+        tokens.authorize(tok, "traces")
+        tid = path[len("/v1/traces/") :].strip("/")
+        trace = s.traces.get_trace(tid)
+        if trace is None:
+            raise NotFoundError(f"Recall trace '{tid}' not found")
+        return 200, {"ok": True, "data": trace}
 
     if path == "/v1/memories" and method == "GET":
         req_scope = (qs.get("scope") or [None])[0]
@@ -118,6 +195,9 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             session_ref=body.get("session_ref", ""),
             valid_from=body.get("valid_from"),
             valid_until=body.get("valid_until"),
+            pinned=bool(body.get("pinned", False)),
+            importance=body.get("importance", 1.0),
+            event_time=body.get("event_time"),
             actor=tok.client_name,
         )
         return 201, {"ok": True, "data": saved}
@@ -158,6 +238,18 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             if sub in ("suppress", "restore") and method == "POST":
                 tokens.authorize(tok, sub)
                 updated = store.set_suppressed(mid, sub == "suppress", actor=tok.client_name)
+                s.dsh.retire_pending(memory_id=mid)
+                return 200, {"ok": True, "data": updated}
+
+            if sub == "pin" and method == "POST":
+                tokens.authorize(tok, "pin")
+                body = ctx.read_json()
+                updated = store.set_pinned(
+                    mid,
+                    bool(body.get("pinned", True)),
+                    importance=body.get("importance") if "importance" in body else None,
+                    actor=tok.client_name,
+                )
                 s.dsh.retire_pending(memory_id=mid)
                 return 200, {"ok": True, "data": updated}
 

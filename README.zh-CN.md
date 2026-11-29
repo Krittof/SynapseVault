@@ -29,67 +29,94 @@
 3. **提炼整理与建关系**：在 WebUI 手动入库、交给 `curator` 整理者 Agent，或开启可选的云端/本地 LLM 自动整理器，将杂乱对话提炼为精炼原子记忆（`user_profile` 个人偏好 / `episode` 项目事实 / `transient` 短期备忘），补充中英双语检索词（`search_terms`）并建立 1-hop 类型关系边（`depends_on` / `related` / `supersedes` / `contradicts` / `elaborates`）。
 4. **原子存储与防复活**：单文件 SQLite WAL 存储，修订采用乐观锁（CAS）保留完整修订历史，永久遗忘写入防复活墓碑。
 
-### 2. 多档混合召回与排序算法
+### 2. 多档自适应召回、MMR 去冗余、保障位与审计链路（v1.1）
 
 1. **规范化与寒暄静音**：对纯寒暄（如 `你好` / `thanks`）自动静音（0 噪声注入）；对有效查询执行 NFKC 规范化、中文 2-gram 切分及精确标识符通道提取（端口号、错误码、文件名）。
-2. **Tier 0 综合打分**：融合 SQLite FTS5 **BM25**、**3× 双语 `search_terms` 权重**、**子句级 MaxSim 匹配**、**双 Scope 联合召回**（当前项目 `project:<slug>` 享 `1.15×` 加权，同时自动联合 `personal` 个人基线）与 **1-hop 关系扩展**。
+2. **Tier 0 打分 + 双时态与温和衰减**：融合 SQLite FTS5 **BM25**、**3× 双语 `search_terms` 权重**、**子句级 MaxSim**、**双 Scope 联合召回**（当前项目 `project:<slug>` 享 `1.15×` 加权，同时联合 `personal` 个人基线）、**双时态 `as_of` 时间点过滤**，以及温和的 **时间衰减 × 访问强化**（`pinned` / `persona` / `user_profile` 豁免衰减）。
 3. **Tier 1 并发竞速与 RRF 融合**：开启向量后优先命中内存 **Query Vector LRU 缓存**；实时向量请求与 Tier 0 并发竞速，严格受 **620–750 ms** 熔断保护，通过 **RRF（倒数排名融合）** 合并排序，网络异常或超时瞬间无感降级为 Tier 0。
-4. **负控过滤与安全封装**：严格剔除已抑制/已遗忘记忆（泄露率 0%），最终将精简 Top-K 记忆封装进 `<long_term_memory_context>`（显式声明为不可信历史参考数据，防提示词注入）。
+4. **MMR 多样性重排与红线保障位**：候选池经过可插拔 **MMR（`DiversityReranker`，默认 `λ=0.72`）** 去冗余重排，防止 Top-3 极窄预算下近义条目扎堆挤掉并列事实；同时为显式 `pinned` 项目/全局红线保留独立**保障位**（`[PINNED #id vN ...]`），确保底线规则永不被挤出。
+5. **持久化召回审计与安全封装**：每次召回自动写入 SQLite **`recall_traces`**（记录 `trace_id`、客户端、作用域、返回 `#id vN`、通道得分、MMR/保障位状态与降级原因），并在注入文本中透传 `trace_id` 与 `[#id vN @machine/client]` 溯源锚点。已抑制/已遗忘记忆严格隔离（泄露率 `0%`）。
 
 ```mermaid
 flowchart TD
   subgraph Ingest["1. 写入与提炼链路"]
     SRC["多 Agent 对话与本地日志\n(Cursor / Claude / Codex / dsh / Antigravity)"] -->|"MCP / Hook / 严格只读扫描"| POL["密钥与屏蔽词拦截\n+ 5 元组幂等去重"]
     POL --> INBOX["收件箱 Staging Inbox (SQLite)"]
-    INBOX -->|"WebUI / 整理者 Agent / 可选 LLM 自动整理"| DISTILL["原子记忆 + 双语 search_terms\n+ 1-hop 类型关系边"]
-    DISTILL --> DB[("单文件 SQLite WAL + FTS5\n+ 可选向量缓存")]
+    INBOX -->|"WebUI / 整理者 Agent / 可选 LLM 自动整理"| DISTILL["原子记忆 + 双语 search_terms\n+ 1-hop 类型关系边 + 版本链"]
+    DISTILL --> DB[("单文件 SQLite WAL + FTS5\n+ 召回审计表 + 可选向量缓存")]
   end
 
-  subgraph Recall["2. 多档自适应召回链路"]
-    Q["新会话查询\n(MCP / Hook / 宿主自动召回)"] --> ABST{"是否为纯寒暄?"}
+  subgraph Recall["2. 多档自适应召回与审计链路 (v1.1)"]
+    Q["新会话查询\n(16 工具 MCP / Hook / 宿主召回)"] --> ABST{"是否为纯寒暄?"}
     ABST -->|"是"| EMPTY["静音返回空 (0 噪声)"]
-    ABST -->|"否"| NORM["NFKC + 中文 2-gram + 标识符通道"]
-    NORM --> T0["Tier 0 核心召回\nBM25 + 3x 双语词 + 子句 MaxSim\n+ 双 Scope (项目 1.15x + 个人基线)"]
+    ABST -->|"否"| NORM["NFKC + 中文 2-gram + 标识符通道\n+ 双时态 as_of 有效期窗口"]
+    NORM --> T0["Tier 0 核心召回\nBM25 + 3x 双语词 + 子句 MaxSim\n+ 双 Scope + 衰减/访问强化"]
     NORM --> T1{"已开启 Tier 1A/1B\n向量检索?"}
     T1 -->|"是 (LRU 缓存 + 750ms 竞速)"| VEC["余弦向量检索"]
-    T1 -->|"否 / 超时自动降级"| RRF["RRF 融合排序 + 1-hop 关系扩展"]
+    T1 -->|"否 / 超时自动降级"| RRF["RRF 融合 -> MMR 多样性重排\n+ 1-hop 关系扩展"]
     T0 --> RRF
     VEC --> RRF
-    RRF --> GUARD["剔除已抑制/已遗忘记忆\n封装不可信参考上下文"]
-    GUARD --> OUT["注入精简 Top-K 记忆 (平均 ~60 tokens)"]
+    RRF --> GUARD["合并 Pinned 保障位 · 剔除抑制/遗忘\n写入 recall_traces 审计表"]
+    GUARD --> OUT["注入可溯源精简上下文\n(trace_id + #id vN @machine/client)"]
   end
 
   DB -.-> T0
   DB -.-> VEC
+  GUARD -.-> DB
 ```
 
 ---
 
-## 适用范围与边界说明
+## 优势区间与诚实定位
 
-### 最适合的使用场景
-- **多 AI 助手协同开发**：日常在 Cursor、Claude Code、Codex、Antigravity、DeepSeek Harness 之间切换，希望“一处记住，处处生效”，告别反复交代背景。
-- **轻薄本 / 无独显环境**：默认 Tier 0 仅占 `~17–25 MB` 内存、**0 显存**、无需 Docker 或常驻大模型即可获得毫秒级召回。
-- **重视隐私与本地可控**：严格仅绑定 `127.0.0.1` 回环地址，数据全部保存在你本机 SQLite 文件中，凭据加密落盘，支持随时一键暂停、吊销与加密热备份。
-- **长期工程经验沉淀**：保存个人表达偏好、环境路径约定、端口配置、架构决策和跨项目踩坑结论。
+没有任何一套记忆系统能在所有场景通吃。SynapseVault 刻意瞄准了一块清晰、高频的**核心优势区间**，同时也坦诚列出哪些重型或异构场景更适合其他方案：
 
-### 不适用场景与边界
-- **不适合当作“整仓代码库 / 超大 PDF 文档 RAG”**：本系统面向精炼的个人事实与工程决策（几十到数千条原子记忆），不是用来全文索引十万行源码或几百页原始手册的搜索引擎。
-- **当前单机版不直接提供公网多设备云同步**：Track 1 严格限定本机回环运行，绝不暴露公网端口。
-- **Tier 0 准确率依赖提炼质量**：经过整理提炼并附带双语 `search_terms` 时，Tier 0 即可达到 `97.7%–100%` 召回率；如果直接将未经整理的原始长对话入库，建议配合 **LLM 自动整理器** 或开启 **Tier 1A/1B 混合向量检索**。
+### SynapseVault 的核心优势区间（在哪里最能打）
+
+| 维度 | SynapseVault v1.1 优势区间 | 实际工程收益 |
+| --- | --- | --- |
+| **跨多工具本地中枢** | 一套本地库统一联通 **Cursor、Claude Code、Codex、Antigravity、DeepSeek Harness (`dsh`) 及任意 MCP 客户端** | 告别每个 IDE 各维护一份碎片规则；**严格只读**扫描各软件历史，绝不改动原文件。 |
+| **零运维超轻资源** | 纯 Python 3.11+ 标准库（`~17–25 MB` 内存、**`0 MB` 显存**、零 Docker / Postgres / Neo4j） | 轻薄本、无独显办公机、离线内网均可 1 分钟开箱即用。 |
+| **强治理与全链路可审计** | 版本链（`memory_revisions`）、CAS 乐观锁、防复活墓碑、4 级 RBAC `scoped_tokens`、持久化 **`recall_traces`** 与 `[#id vN]` 逐条溯源 | 哪次注入出了错，可按 `trace_id` 或 `memory_id` 精准反查具体版本与得分，一键修订、抑制或写墓碑。 |
+| **极窄预算下的召回质量** | **MMR 多样性重排** + **Pinned 红线保障位** + **MCP 3 层渐进披露**（`memory_index` → `memory_timeline` → `memory_get`） | 每轮被动注入压在 3–4 条时既不丢并列事实、也不漏项目红线；主动深挖同样极致省 Token。 |
+| **模块化与平滑升级潜能** | 严格四层单向依赖 DAG + **8 个可热插拔 Layer 0 `Protocol` 协议槽** + AST 守卫单模块 `<= 550` 行上限 | 未来替换自定义重排器（`DiversityReranker`）、外部审计接收器（`RecallTraceStore`）、向量后端或导出器（`MemoryExporter`）均无需动核心逻辑。 |
+| **规模甜蜜区** | 单库 **几十条到约 10,000 条** 经提炼的原子事实、个人偏好、项目规则与排错决策 | Tier 0 保持毫秒级响应且无索引膨胀。 |
+
+### 非优势区间与诚实边界（哪些场景选别的更合适）
+
+| 场景 / 需求 | 更适合的技术路线与代表项目 | SynapseVault 的立场 |
+| --- | --- | --- |
+| **整仓十万行源码 / 几百页原始 PDF 全文 RAG** | 专用代码索引 / 文档 RAG 引擎 | 本库面向高信噪比原子记忆与决策，不替代整仓源码搜索引擎。 |
+| **百万级实体企业级时序知识图谱** | 独立数据库/图库架构（**Zep / Graphiti**、**Hindsight**、**Mem0** 集群版） | 为守住单文件零运维定位，刻意不引入 Neo4j / Postgres / Docker。 |
+| **自带 Agent 运行时的自治记忆 OS** | 强绑定运行时框架（**Letta / MemGPT**） | 本库定位为工具无关的外部记忆中枢（MCP + Hook），不接管你的 Agent 主循环。 |
+| **以 Obsidian 手写编辑为主的知识库** | 文件优先 Markdown 方案（**Basic Memory**、**ByteRover**） | 本库以 SQLite 为唯一事务真相源；需要人工通读或 Git diff 时，使用内置 `synapsevault export-md` 一键导出只读 Markdown 镜像即可。 |
+| **公网多设备云同步** | 云端托管记忆 API（**Supermemory**、**Mem0 Cloud**） | Track 1 严格仅绑定 `127.0.0.1` 回环地址；未来多端同步通过已预留的 `SyncTransport` 协议槽在 Track 2 扩展。 |
 
 ---
 
-## 核心实测效果（Tier 0 零模型模式 · 0 显存）
+## 核心实测效果（双基线透明评测）
 
-在本机真实 4 大 Agent 会话与 44 题中英双语评测集上的量化结果：
+为了避免“只跟低基线比”，我们将 **结构化检索消融对照**（同库对比不同结构化召回策略）与 **原始长历史冷启动对比** 分开呈现，所有结果均可一条命令本地复现。
+
+### 1. 结构化检索消融对照（`python -m eval.benchmark_ablation` · v1.1）
+
+在包含「3 倍近义重复簇 + 独立并列事实 + 项目 Pinned 红线 + 双时态覆盖」的复合评测集上实测：
+
+| 召回策略 | 并列多事实覆盖率 | 红线保障位命中率 | 双时态 `as_of` 准确率 | 平均注入 Token | 召回审计覆盖 | P95 延迟 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Top-10` 未去冗余词法检索 | `100.0%` | `16.7%` | — | `184.0` | `0.0%` | `5.52 ms` |
+| `Top-3` 纯近邻（无 MMR、无保障位） | `50.0%` *(近邻扎堆挤掉并列事实)* | `0.0%` | — | `72.8` | `0.0%` | `4.32 ms` |
+| `Top-3` 纯 MMR（`λ=0.65`） | **`100.0%`**（**+50.0 pp**） | — | — | 约 `73` | — | `< 6 ms` |
+| **SynapseVault v1.1** *(1 红线保障 + 3 MMR + `recall_traces`)* | **`100.0%`**（比 Top-3 **+50.0 pp**） | **`100.0%`** | **`100.0%`** | **`100.5`**（相对 Top-10 再省 **45.4%**） | **`100.0%`** | **`15.02 ms`** *(含 SQLite 审计落盘)* |
+
+### 2. 双语抗干扰与原始历史压缩对比（`python -m eval.benchmark_v2` · Tier 0 · 0 显存）
 
 | 评测维度 | 对比基线 | SynapseVault（Tier 0）实测 | 实际收益 |
 | --- | --- | --- | --- |
-| **省 Token**（本机 4 个真实会话） | 仅用户发言 `27,502 tokens`（原始完整日志 `175 万 tokens`） | 每次 Top-3 精准注入平均仅 **`59.6 tokens`**（最高 `97`） | **节省 99.78% Token（压缩 461×）** |
-| **加快速度** | 扫盘 40 个本机原始日志 `233.2 ms` | 内核 P95 **`4.94 ms`**（1,000 条规模 P50 **`6.34 ms`**） | **快 47×**（千条规模仍快 **37×**） |
-| **真实场景准确度**（本机 12 题） | 无记忆 `0%` · 普通关键词搜索 `58.3%` | **Recall@1 = `100.0%`**（12/12，MRR `1.000`） | 相对普通搜索 **+41.7 个百分点** |
-| **双语抗干扰准确度**（44 题 + 千条噪声） | 普通搜索 `63.6%` R@1 / `68.2%` R@5 | **`97.7%` R@1 / `100.0%` R@5**，误泄率 **`0%`** | **+34.1 pp R@1 / +31.8 pp R@5** |
+| **相对原始全量历史的 Token 压缩** *(4 个真实会话)* | 仅用户发言 `27,502 tokens`（完整原始日志 `175 万 tokens`） | 每次 Top-3 精准注入平均仅 **`59.6 tokens`**（最高 `97`） | **相对全量重读省 99.78%（压缩 461×）** |
+| **加快速度** | 扫盘 40 个本机原始日志 `233.2 ms` | 内核 P95 **`4.93 ms`**（1,000 条规模 P50 **`6.34 ms`**） | **快 47×**（千条规模仍快 **37×**） |
+| **真实场景准确度** *(本机 12 题)* | 无记忆 `0%` · 普通关键词搜索 `58.3%` | **Recall@1 = `100.0%`**（12/12，MRR `1.000`） | 相对普通搜索 **+41.7 个百分点** |
+| **双语抗干扰准确度** *(44 题 + 千条噪声)* | 普通搜索 `63.6%` R@1 / `68.2%` R@5 | **`97.73%` R@1 / `100.0%` R@5**，误泄率 **`0%`** | **+34.1 pp R@1 / +31.8 pp R@5** |
 | **空载资源占用** | 常驻向量库 / 嵌入模型容器 | **约 `17–25 MB` 内存 · `0 MB` 显存** | 纯标准库 SQLite WAL + FTS5 |
 
 ---
@@ -97,10 +124,11 @@ flowchart TD
 ## 核心特性
 
 - **全 Agent 支持三种接入模式（自由选择）**：
-  - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端直接调用内置 fail-closed `hook-inject` 命令。
-  - **方式 B（标准 MCP 工具）**：12 工具标准 MCP stdio 服务，按需查询、捕获草稿、整理入库与建立关联。
-  - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具能力。
+  - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 现已自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位与 `[#id vN @machine/client]` 溯源标签。
+  - **方式 B（标准 MCP 工具 · 16 工具）**：纯标准库 MCP stdio 服务，除读写/整理/关联/向量工具外，新增 **3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）与 **`memory_traces`** 召回审计查询。
+  - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具与渐进深挖能力。
 - **严格只读的跨平台历史会话扫描**：自动适配 Windows / macOS / Linux 标准路径与环境变量，按 Agent 归类（默认收起，支持勾选全部或单条挑选），支持 Antigravity、Codex、dsh（多帧 `.jsonl.zstd` + `projcache`）、Cursor（`agent-transcripts/*.jsonl` + 零锁只读 `state.vscdb`）、Claude Code 以及自定义扫描目录，绝不改动原软件文件。
+- **可审计治理与只读 Markdown 镜像**：完整 `memory_revisions` 版本链、防复活墓碑、4 级 RBAC `scoped_tokens`、持久化 `recall_traces`（`synapsevault traces`）、红线置顶（`synapsevault pin <id>`），以及一键导出 Git-diff 友好的只读 Markdown 目录树（`synapsevault export-md --out ./mirror`）。
 - **可选全自动闭环（默认关闭、零后台开销）**：开启后定期只读追踪已挂载 Agent 的新增对话进入收件箱，并调用任意 OpenAI 兼容 LLM API 自动提炼为高质量记忆与双语检索词。
 - **零 CDN 中文/英文控制台**：内置 Agent 快捷挂载、记忆库检索修订、动态主题、收件箱整理、2D 关系图谱与 4 步交互新手引导。
 
@@ -160,9 +188,9 @@ python -m llm_memory.clients.cli token bootstrap
 
 | 操作系统 | 核心守护进程 | 凭据保护 | 开机自启脚本 | 实测状态 |
 | --- | --- | --- | --- | --- |
-| **Windows 10 / 11** | Python 3.11+ 标准库，`msvcrt` 锁 | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask`（无弹窗） | 全套 36 项测试通过 |
-| **Linux (Ubuntu / Debian 等)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | WSL2 Ubuntu 24.04 全套 36 项测试通过 |
-| **macOS (Apple Silicon / Intel)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | POSIX 路径、`launchd` 模板与脚本语法验证通过 |
+| **Windows 10 / 11** | Python 3.11+ 标准库，`msvcrt` 锁 | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask`（无弹窗） | 全套 43 项测试通过 |
+| **Linux (Ubuntu / Debian 等)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | 全套 43 项测试通过（GitHub CI & WSL2） |
+| **macOS (Apple Silicon / Intel)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | 全套 43 项测试通过（GitHub CI） |
 
 ---
 

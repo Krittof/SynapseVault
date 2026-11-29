@@ -40,6 +40,9 @@ TOOLS: list[dict[str, Any]] = [
                 "machine": {"type": "string"},
                 "source_client": {"type": "string"},
                 "expand_relations": {"type": "boolean", "default": True},
+                "mmr": {"type": "boolean", "default": True},
+                "mmr_lambda": {"type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.72},
+                "as_of": {"type": "number"},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -225,11 +228,74 @@ TOOLS: list[dict[str, Any]] = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
+    {
+        "name": "memory_index",
+        "description": "Progressive Disclosure Layer 1: compact ~15-20 token search index (IDs, versions, titles, scores) before pulling full text.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "scope": {"type": "string", "default": "personal"},
+                "include_personal": {"type": "boolean", "default": True},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+                "kind": {"type": "string", "enum": list(KINDS)},
+                "mmr": {"type": "boolean", "default": True},
+                "as_of": {"type": "number"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_timeline",
+        "description": "Progressive Disclosure Layer 2: inspect chronological sibling memories and 1-hop typed relations around a memory_id.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {"type": "integer", "minimum": 1},
+                "window": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+            },
+            "required": ["memory_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_get",
+        "description": "Progressive Disclosure Layer 3: batch-fetch full content, relations, and optional revision history for chosen memory IDs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_ids": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 20},
+                "include_revisions": {"type": "boolean", "default": False},
+            },
+            "required": ["memory_ids"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_traces",
+        "description": "Inspect persisted recall audit traces (by client, scope, channel, or memory_id) to debug past injections.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+                "client": {"type": "string"},
+                "scope": {"type": "string"},
+                "channel": {"type": "string"},
+                "memory_id": {"type": "integer", "minimum": 1},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
 ]
 
 
 class DaemonMCPBackend:
-    """Translates the 12 MCP tool calls into REST calls via `MemoryHttpClient`."""
+    """Translates the 16 MCP tool calls into REST calls via `MemoryHttpClient`."""
 
     def __init__(self, origin: str, token: str, *, timeout_s: float = 20.0) -> None:
         self.client = MemoryHttpClient(origin, token, timeout_s=timeout_s)
@@ -267,6 +333,20 @@ class DaemonMCPBackend:
             return c.request("POST", "/v1/vectors/missing", args)
         if name == "memory_vectors_upsert":
             return c.request("POST", "/v1/vectors/upsert", {"items": args.get("items", [])})
+        if name == "memory_index":
+            return c.request("POST", "/v1/progressive/index", args)
+        if name == "memory_timeline":
+            mid = int(args["memory_id"])
+            win = int(args.get("window", 3))
+            return c.request("GET", f"/v1/progressive/timeline/{mid}?window={win}")
+        if name == "memory_get":
+            return c.request("POST", "/v1/progressive/details", args)
+        if name == "memory_traces":
+            import urllib.parse
+
+            q = {k: str(v) for k, v in args.items() if v is not None and str(v) != ""}
+            qs = ("?" + urllib.parse.urlencode(q)) if q else ""
+            return c.request("GET", f"/v1/traces{qs}")
         raise ValueError(f"Unknown tool: {name}")
 
 

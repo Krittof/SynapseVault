@@ -9,11 +9,31 @@ from __future__ import annotations
 from array import array
 import json
 from pathlib import Path
-import re
 import sqlite3
 from typing import Any, Iterable
 
 from .db import DatabaseManager, SCHEMA_VERSION, sha256_text, utc_now
+from .validators import (
+    ConflictError,
+    INBOX_STATUSES,
+    KINDS,
+    MAX_CONTENT,
+    MAX_LABEL,
+    MAX_SCOPE,
+    MAX_SEARCH_TERMS,
+    MAX_TERM_LEN,
+    NotFoundError,
+    RELATION_TYPES,
+    StoreError,
+    TOKEN_ROLES,
+    normalize_scope,
+    slugify_workspace,
+    validate_content,
+    validate_importance,
+    validate_kind,
+    validate_label,
+    validate_search_terms,
+)
 from .vector_cache import (
     DEFAULT_VECTOR_CACHE_SIZE,
     MAX_VECTOR_DIM,
@@ -30,100 +50,9 @@ __all__ = [
     "MAX_VECTOR_DIM", "MIN_VECTOR_DIM", "DEFAULT_VECTOR_CACHE_SIZE",
     "StoreError", "ConflictError", "NotFoundError",
     "logical_embedding_fingerprint", "validate_label", "normalize_scope",
-    "slugify_workspace", "validate_content", "validate_kind", "validate_search_terms",
-    "encode_vector", "decode_vector", "MemoryStore",
+    "slugify_workspace", "validate_content", "validate_kind", "validate_importance",
+    "validate_search_terms", "encode_vector", "decode_vector", "MemoryStore",
 ]
-
-KINDS = ("persona", "user_profile", "episode", "transient")
-RELATION_TYPES = ("related", "supersedes", "depends_on", "contradicts", "elaborates")
-INBOX_STATUSES = ("pending", "claimed", "consolidated", "skipped")
-TOKEN_ROLES = ("admin", "curator", "contributor", "reader")
-
-MAX_CONTENT = 20_000
-MAX_SCOPE = 128
-MAX_LABEL = 128
-MAX_SEARCH_TERMS = 48
-MAX_TERM_LEN = 80
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
-
-
-class StoreError(RuntimeError):
-    """Base store error."""
-
-
-class ConflictError(StoreError):
-    """Raised on CAS version conflict or tombstone resurrection block."""
-
-
-class NotFoundError(StoreError):
-    """Raised when a requested record does not exist."""
-
-
-def validate_label(value: Any, name: str, *, allow_empty: bool = False, max_len: int = MAX_LABEL) -> str:
-    if not isinstance(value, str):
-        raise ValueError(f"{name} must be a string")
-    cleaned = value.strip()
-    if not allow_empty and not cleaned:
-        raise ValueError(f"{name} must not be empty")
-    if "\x00" in cleaned or len(cleaned) > max_len:
-        raise ValueError(f"{name} is invalid or exceeds {max_len} chars")
-    return cleaned
-
-
-def normalize_scope(scope: Any) -> str:
-    if scope is None:
-        return "personal"
-    cleaned = validate_label(scope, "scope", max_len=MAX_SCOPE)
-    return "personal" if cleaned == "default" else cleaned
-
-
-def slugify_workspace(workspace: str | None) -> str:
-    if not isinstance(workspace, str) or not workspace.strip():
-        return "personal"
-    leaf = workspace.strip().replace("\\", "/").rstrip("/").split("/")[-1]
-    slug = _SLUG_RE.sub("-", leaf.lower()).strip("-")
-    return f"project:{slug[:96]}" if slug else "personal"
-
-
-def validate_content(value: Any, name: str = "content") -> str:
-    if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise ValueError(f"{name} must be a non-empty string without NUL")
-    cleaned = value.strip()
-    if len(cleaned) > MAX_CONTENT:
-        raise ValueError(f"{name} exceeds {MAX_CONTENT} characters")
-    return cleaned
-
-
-def validate_kind(value: Any) -> str:
-    if not isinstance(value, str) or value not in KINDS:
-        raise ValueError(f"kind must be one of {KINDS}")
-    return value
-
-
-def validate_search_terms(terms: Any) -> list[str]:
-    if terms is None:
-        return []
-    if isinstance(terms, str):
-        terms = [part.strip() for part in terms.split(",") if part.strip()]
-    if not isinstance(terms, (list, tuple)):
-        raise ValueError("search_terms must be a list of strings")
-    result: list[str] = []
-    seen: set[str] = set()
-    for raw in terms:
-        if not isinstance(raw, str):
-            raise ValueError("each search_term must be a string")
-        cleaned = raw.strip()
-        if not cleaned or "\x00" in cleaned:
-            continue
-        if len(cleaned) > MAX_TERM_LEN:
-            cleaned = cleaned[:MAX_TERM_LEN]
-        key = cleaned.casefold()
-        if key not in seen:
-            seen.add(key)
-            result.append(cleaned)
-        if len(result) >= MAX_SEARCH_TERMS:
-            break
-    return result
 
 
 class MemoryStore:
@@ -147,6 +76,7 @@ class MemoryStore:
                 terms = []
         except json.JSONDecodeError:
             terms = []
+        keys = set(row.keys())
         return {
             "id": int(row["id"]), "scope": row["scope"], "kind": row["kind"],
             "content": row["content"], "search_terms": terms, "topic": row["topic"],
@@ -155,6 +85,11 @@ class MemoryStore:
             "version": int(row["version"]), "status": row["status"],
             "suppressed": bool(row["suppressed"]), "suppressed_revision": int(row["suppressed_revision"]),
             "valid_from": row["valid_from"], "valid_until": row["valid_until"],
+            "pinned": bool(row["pinned"]) if "pinned" in keys else False,
+            "importance": float(row["importance"]) if ("importance" in keys and row["importance"] is not None) else 1.0,
+            "hit_count": int(row["hit_count"]) if ("hit_count" in keys and row["hit_count"] is not None) else 0,
+            "last_hit_at": row["last_hit_at"] if "last_hit_at" in keys else None,
+            "event_time": row["event_time"] if "event_time" in keys else None,
             "updated_rev": int(row["updated_rev"]),
             "created_at": row["created_at"], "updated_at": row["updated_at"],
         }
@@ -168,6 +103,7 @@ class MemoryStore:
                 "SELECT COUNT(*) AS total, "
                 "SUM(CASE WHEN status='active' AND suppressed=0 THEN 1 ELSE 0 END) AS active, "
                 "SUM(CASE WHEN status='active' AND suppressed=1 THEN 1 ELSE 0 END) AS suppressed, "
+                "SUM(CASE WHEN status='active' AND suppressed=0 AND pinned=1 THEN 1 ELSE 0 END) AS pinned, "
                 "SUM(CASE WHEN status='forgotten' THEN 1 ELSE 0 END) AS forgotten FROM memories"
             ).fetchone()
             inbox_pending = conn.execute("SELECT COUNT(*) FROM inbox_events WHERE status='pending'").fetchone()[0]
@@ -175,6 +111,7 @@ class MemoryStore:
             rel_count = conn.execute("SELECT COUNT(*) FROM memory_relations").fetchone()[0]
             tomb_count = conn.execute("SELECT COUNT(*) FROM memory_tombstones").fetchone()[0]
             tok_active = conn.execute("SELECT COUNT(*) FROM scoped_tokens WHERE revoked_at IS NULL").fetchone()[0]
+            trace_count = conn.execute("SELECT COUNT(*) FROM recall_traces").fetchone()[0]
             vec_rows = conn.execute("SELECT fingerprint, dim, COUNT(*) AS cnt FROM embedding_cache GROUP BY fingerprint, dim").fetchall()
         return {
             "schema_version": int(data.get("schema_version", SCHEMA_VERSION)),
@@ -184,10 +121,11 @@ class MemoryStore:
             "persona_observer_enabled": data.get("persona_observer_enabled", "0") == "1",
             "counts": {
                 "total": int(counts["total"] or 0), "active": int(counts["active"] or 0),
-                "suppressed": int(counts["suppressed"] or 0), "forgotten": int(counts["forgotten"] or 0),
+                "suppressed": int(counts["suppressed"] or 0), "pinned": int(counts["pinned"] or 0),
+                "forgotten": int(counts["forgotten"] or 0),
                 "tombstones": int(tomb_count or 0), "relations": int(rel_count or 0),
                 "inbox_pending": int(inbox_pending or 0), "inbox_claimed": int(inbox_claimed or 0),
-                "tokens_active": int(tok_active or 0),
+                "tokens_active": int(tok_active or 0), "recall_traces": int(trace_count or 0),
             },
             "vectors": [{"fingerprint": r["fingerprint"], "dim": int(r["dim"]), "count": int(r["cnt"])} for r in vec_rows],
             "vector_cache_entries": len(self.vectors),
@@ -236,7 +174,8 @@ class MemoryStore:
         self, content: str, *, kind: str = "episode", scope: str = "personal",
         search_terms: Any = None, topic: str = "", source_client: str = "manual",
         machine: str = "local", session_ref: str = "", valid_from: float | None = None,
-        valid_until: float | None = None, actor: str = "agent", allow_resurrect: bool = False,
+        valid_until: float | None = None, pinned: bool = False, importance: float = 1.0,
+        event_time: float | None = None, actor: str = "agent", allow_resurrect: bool = False,
     ) -> dict[str, Any]:
         content, kind, scope = validate_content(content), validate_kind(kind), normalize_scope(scope)
         terms = validate_search_terms(search_terms)
@@ -245,6 +184,9 @@ class MemoryStore:
         machine = validate_label(machine, "machine")
         session_ref = validate_label(session_ref, "session_ref", allow_empty=True)
         actor = validate_label(actor, "actor")
+        imp = validate_importance(importance)
+        pin_int = 1 if bool(pinned) else 0
+        ev_time = float(event_time) if event_time is not None else None
         if valid_from is not None and valid_until is not None and float(valid_from) >= float(valid_until):
             raise ValueError("valid_from must be less than valid_until")
         digest, now = sha256_text(content), utc_now()
@@ -285,12 +227,13 @@ class MemoryStore:
                 INSERT INTO memories(
                     scope, kind, content, search_terms, topic, source_client, machine,
                     session_ref, content_sha256, version, status, suppressed, suppressed_revision,
-                    valid_from, valid_until, updated_rev, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', 0, 0, ?, ?, ?, ?, ?)
+                    valid_from, valid_until, pinned, importance, event_time, updated_rev, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scope, kind, content, json.dumps(terms, ensure_ascii=False), topic,
-                    source_client, machine, session_ref, digest, valid_from, valid_until, rev, now, now,
+                    source_client, machine, session_ref, digest, valid_from, valid_until,
+                    pin_int, imp, ev_time, rev, now, now,
                 ),
             )
             mem_id = int(cur.lastrowid)
@@ -380,6 +323,31 @@ class MemoryStore:
                 "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
                 "VALUES(?, ?, 'correct', ?, ?, ?, ?)",
                 (memory_id, new_ver, content, terms_json, actor, now),
+            )
+            updated = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+        return {**self._row_to_dict(updated), "global_revision": rev}
+
+    def set_pinned(self, memory_id: int, pinned: bool, *, importance: float | None = None, actor: str = "agent") -> dict[str, Any]:
+        if type(memory_id) is not int or memory_id < 1 or type(pinned) is not bool:
+            raise ValueError("Invalid memory_id or pinned flag")
+        actor, now = validate_label(actor, "actor"), utc_now()
+        imp = validate_importance(importance) if importance is not None else None
+        with self.db.write() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+            if row is None:
+                raise NotFoundError(f"Memory #{memory_id} not found")
+            if row["status"] != "active":
+                raise ConflictError(f"Memory #{memory_id} is forgotten")
+            eff_imp = imp if imp is not None else float(row["importance"] or 1.0)
+            rev = self.db.bump_revision(conn)
+            conn.execute(
+                "UPDATE memories SET pinned=?, importance=?, updated_rev=?, updated_at=? WHERE id=?",
+                (1 if pinned else 0, eff_imp, rev, now, memory_id),
+            )
+            conn.execute(
+                "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (memory_id, int(row["version"]), "pin" if pinned else "unpin", row["content"], row["search_terms"], actor, now),
             )
             updated = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
         return {**self._row_to_dict(updated), "global_revision": rev}

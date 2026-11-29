@@ -88,6 +88,7 @@ class TestM1CoreStoreAndAuth(unittest.TestCase):
             "inbox_events",
             "scoped_tokens",
             "source_sessions",
+            "recall_traces",
         }
         self.assertEqual(tables, expected)
 

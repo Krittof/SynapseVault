@@ -36,6 +36,8 @@ from ..core.platform_paths import (
     write_connection_info,
 )
 from ..core.policy import ContentBlockedError
+from ..core.progressive import ProgressiveDisclosureService
+from ..core.recall_trace import RecallTraceService
 from ..core.relations import RelationsService
 from ..core.retrieval import AdaptiveRetriever
 from ..core.store import ConflictError, MemoryStore, NotFoundError
@@ -266,6 +268,7 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         self.relations = RelationsService(store)
         self.inbox = InboxService(store, self.relations)
         self.tokens = TokenManager(store)
+        self.traces = RecallTraceService(store.db)
         self.embed_config = load_embed_config(store.db_path)
         live_prov = None
         if self.embed_config.get("enabled") or os.environ.get("LLM_MEMORY_EMBED_URL", "").strip():
@@ -275,8 +278,11 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         self.retriever = (
             retriever
             if retriever is not None
-            else AdaptiveRetriever(store, relations=self.relations, embedding_provider=live_prov)
+            else AdaptiveRetriever(store, relations=self.relations, embedding_provider=live_prov, trace_store=self.traces)
         )
+        if self.retriever.trace_store is None:
+            self.retriever.trace_store = self.traces
+        self.progressive = ProgressiveDisclosureService(store, self.retriever, self.relations)
         self.dsh = DshCompatBridge(store, self.retriever, self.inbox)
         self.automation = AutomationManager(store, self.inbox)
         self.web_console_dir = web_console_dir if web_console_dir is not None else WEB_CONSOLE_DIR

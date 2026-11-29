@@ -30,7 +30,7 @@ from .store import MemoryStore, TOKEN_ROLES, normalize_scope, validate_label
 
 READ_OPS = frozenset({
     "status", "search", "recall_packet", "list", "get", "revisions",
-    "topics", "graph",
+    "topics", "graph", "traces", "export",
 })
 CAPTURE_OPS = frozenset({"capture"})
 CURATOR_OPS = frozenset({
@@ -38,7 +38,7 @@ CURATOR_OPS = frozenset({
     "relate", "delete_relation", "vectors_missing", "vectors_upsert",
 })
 ADMIN_DIRECT_WRITE_OPS = frozenset({
-    "add", "correct", "suppress", "restore", "forget",
+    "add", "correct", "suppress", "restore", "forget", "pin",
 })
 DSH_HOST_OPS = frozenset({
     "dsh_source_session", "dsh_source_event",

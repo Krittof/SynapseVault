@@ -30,3 +30,6 @@ jobs:
 
       - name: Run bilingual Tier 0 recall benchmark
         run: python -m eval.benchmark_v2
+
+      - name: Run v1.1 structured ablation benchmark (MMR + Guardrail + Bi-Temporal + Trace)
+        run: python -m eval.benchmark_ablation

@@ -93,3 +93,68 @@ class SyncTransport(Protocol):
 
     def list_missing(self, fingerprint: str, *, scope: str | None = None, limit: int = 256) -> list[dict[str, Any]]: ...
     def upsert_batch(self, items: list[dict[str, Any]]) -> dict[str, Any]: ...
+
+
+@runtime_checkable
+class DiversityReranker(Protocol):
+    """Swappable diversity reranker (default: pure-stdlib MMR; future: cross-encoder / cluster MMR)."""
+
+    def rerank(
+        self,
+        candidates: list[dict[str, Any]],
+        limit: int,
+        *,
+        lambda_mult: float = 0.72,
+        token_sets: dict[int, set[str]] | None = None,
+        vectors: dict[int, array] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+
+@runtime_checkable
+class RecallTraceStore(Protocol):
+    """Swappable recall audit log sink (default: local SQLite `recall_traces`; future: OTel / remote hub)."""
+
+    def record(
+        self,
+        *,
+        query: str,
+        scope: str,
+        channel: str,
+        source_client: str,
+        machine: str,
+        tier: str,
+        degraded: bool,
+        reason: str,
+        mmr_applied: bool,
+        guaranteed_count: int,
+        returned_items: list[dict[str, Any]],
+        global_revision: int,
+        elapsed_ms: float,
+    ) -> str: ...
+
+    def list_traces(
+        self,
+        *,
+        limit: int = 50,
+        source_client: str | None = None,
+        scope: str | None = None,
+        channel: str | None = None,
+        memory_id: int | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    def get_trace(self, trace_id: str) -> dict[str, Any] | None: ...
+    def prune(self, *, keep_last: int = 5000) -> int: ...
+
+
+@runtime_checkable
+class MemoryExporter(Protocol):
+    """Swappable read-only memory exporter (default: Git-diffable Markdown mirror; future: Obsidian / JSONL)."""
+
+    def export(
+        self,
+        store: MemoryRepository,
+        output_dir: str,
+        *,
+        scopes: Iterable[str] | None = None,
+        include_suppressed: bool = False,
+    ) -> dict[str, Any]: ...

@@ -34,65 +34,94 @@ SynapseVault ships with a **3-Tier Adaptive Retrieval Engine** so you can start 
 3. **Distillation & Curation**: Either manually in WebUI, via a `curator`-role Agent, or via the opt-in Cloud/Local LLM Auto-Curator, noisy chat logs are distilled into concise atomic memories (`user_profile`, `episode`, `transient`), enriched with bilingual `search_terms` and directed 1-hop typed relations (`depends_on`, `related`, `supersedes`, `contradicts`, `elaborates`).
 4. **Atomic Persistence & Integrity**: Stored in a single local SQLite WAL database with optimistic version locking (CAS), full revision history, and anti-resurrection tombstones on permanent `forget`.
 
-### 2. Multi-Tier Retrieval & Ranking Pipeline
+### 2. Multi-Tier Retrieval, MMR Diversity, Guardrails & Audit Pipeline (v1.1)
 
 1. **Query Normalization & Fast Abstention**: Small talk (`hi`, `thanks`, `你好`) abstains immediately (`0` noise injected). Substantive queries are normalized via NFKC, CJK 2-gram tokenization, and exact identifier extraction (ports, error codes, file names).
-2. **Tier 0 Scoring**: Combines FTS5 **BM25**, **3× weighted bilingual `search_terms`**, **clause-level MaxSim**, **dual-scope joint recall** (`project:<slug>` boosted `1.15×` + `personal` baseline), and **1-hop relation expansion**.
+2. **Tier 0 Scoring + Bi-Temporal & Decay Weighting**: Combines FTS5 **BM25**, **3× weighted bilingual `search_terms`**, **clause-level MaxSim**, **dual-scope joint recall** (`project:<slug>` boosted `1.15×` + `personal` baseline), **bi-temporal `as_of` validity**, and gentle **recency decay × access reinforcement** (`pinned` / `persona` / `user_profile` are immune to decay).
 3. **Tier 1 Hybrid Race + Fail-Closed Fallback**: When Tier 1A/1B vectors exist, query embeddings check an in-memory **LRU cache** first; live embedding calls race against a strict **620–750 ms deadline** and fuse via **Reciprocal Rank Fusion (RRF)**. Any timeout or network error falls back cleanly to Tier 0.
-4. **Negative-Control Guard & Safe Framing**: Suppressed and forgotten memories are strictly excluded (`0%` leak rate). Final hits are wrapped in `<long_term_memory_context>` explicitly marked as untrusted historical reference data.
+4. **MMR Diversity Reranking & Guaranteed Guardrail Slots**: Candidates pass through a swappable **MMR (`DiversityReranker`)** stage (`λ = 0.72` default) so tight Top-3 budgets preserve parallel distinct facts instead of returning near-duplicate paraphrases. Explicitly `pinned` project/personal guardrails receive dedicated **guaranteed slots** (`[PINNED #id vN ...]`) that are never crowded out.
+5. **Persisted Recall Trace Audit & Safe Framing**: Every injection is persisted to SQLite **`recall_traces`** (`trace_id`, client, scope, returned `#id vN`, per-channel scores, MMR/guardrail flags, degradation reason) and wrapped in `<long_term_memory_context trace_id="...">` with explicit `[#id vN @machine/client]` provenance tags. Suppressed and forgotten memories remain strictly excluded (`0%` leak rate).
 
 ```mermaid
 flowchart TD
   subgraph Ingest["1. Capture & Curation Pipeline"]
     SRC["Agents & Local Logs\n(Cursor / Claude / Codex / dsh / Antigravity)"] -->|"MCP / Hook / Strictly Read-Only Scan"| POL["Secret & Blocked-Term Policy\n+ 5-Tuple Idempotency"]
     POL --> INBOX["Staging Inbox (SQLite)"]
-    INBOX -->|"WebUI / Curator Agent / Opt-In LLM Auto-Curator"| DISTILL["Distilled Memories + Bilingual search_terms\n+ 1-Hop Typed Relations"]
-    DISTILL --> DB[("SQLite WAL + FTS5\n+ Optional Vector Cache")]
+    INBOX -->|"WebUI / Curator Agent / Opt-In LLM Auto-Curator"| DISTILL["Distilled Memories + Bilingual search_terms\n+ 1-Hop Typed Relations + Version Chain"]
+    DISTILL --> DB[("SQLite WAL + FTS5\n+ Recall Traces + Optional Vector Cache")]
   end
 
-  subgraph Recall["2. Multi-Tier Adaptive Retrieval Pipeline"]
-    Q["Incoming User Query\n(MCP / Hook / Host Recall)"] --> ABST{"Small-Talk\nAbstention?"}
+  subgraph Recall["2. Multi-Tier Adaptive Retrieval & Audit Pipeline (v1.1)"]
+    Q["Incoming User Query\n(MCP 16 Tools / Hook / Host Recall)"] --> ABST{"Small-Talk\nAbstention?"}
     ABST -->|"Yes"| EMPTY["Return Empty (0 Noise)"]
-    ABST -->|"No"| NORM["NFKC + CJK 2-gram + Identifier Split"]
-    NORM --> T0["Tier 0 Core\nBM25 + 3x search_terms + Clause MaxSim\n+ Dual-Scope (Project 1.15x + Personal)"]
+    ABST -->|"No"| NORM["NFKC + CJK 2-gram + Identifier Split\n+ Bi-Temporal as_of Window"]
+    NORM --> T0["Tier 0 Core\nBM25 + 3x search_terms + Clause MaxSim\n+ Dual-Scope + Gentle Decay/Reinforcement"]
     NORM --> T1{"Tier 1A/1B\nVectors Active?"}
     T1 -->|"Yes (<= 750ms Race + LRU)"| VEC["Cosine Vector Search"]
-    T1 -->|"No / Timeout Fallback"| RRF["RRF Fusion & 1-Hop Relation Expansion"]
+    T1 -->|"No / Timeout Fallback"| RRF["RRF Fusion -> MMR Diversity Rerank\n+ 1-Hop Relation Expansion"]
     T0 --> RRF
     VEC --> RRF
-    RRF --> GUARD["Exclude Suppressed/Forgotten\nWrap Untrusted Reference Context"]
-    GUARD --> OUT["Inject Concise Top-K Context (~60 tokens)"]
+    RRF --> GUARD["Merge Guaranteed Pinned Guardrail Slots\nExclude Suppressed/Forgotten + Persist recall_traces"]
+    GUARD --> OUT["Inject Auditable Top-K Context\n(trace_id + #id vN @machine/client)"]
   end
 
   DB -.-> T0
   DB -.-> VEC
+  GUARD -.-> DB
 ```
 
 ---
 
-## Scope of Applicability
+## Advantage Zone & Honest Positioning
 
-### Ideal Use Cases
-- **Multi-Agent Developers**: Switching daily between Cursor, Claude Code, Codex, Antigravity, and DeepSeek Harness while keeping one unified memory of preferences, environment paths, and project decisions.
-- **Lightweight / No-GPU Machines**: Runs at `~17–25 MB` RAM and `0 MB` VRAM by default — no Docker, no heavy vector DB, no resident local LLM required.
-- **Privacy-First & Offline Workflows**: Strict `127.0.0.1` loopback binding, local SQLite storage, DPAPI / `0600` credential encryption, automatic secret blocking, and zero telemetry.
-- **Long-Term Engineering Memory**: Remembering coding style, toolchain quirks, port assignments, debugging pitfalls, and cross-project conventions across weeks and months.
+No single memory architecture wins every workload. SynapseVault is intentionally engineered for a specific **advantage zone** — and is equally explicit about where heavier graph/cloud systems or pure-Markdown tools fit better:
 
-### Non-Goals & Boundaries
-- **Not a Full-Codebase or Large-PDF RAG Engine**: SynapseVault is optimized for distilled, high-signal facts and decisions (dozens to thousands of atomic memories), not indexing 100k-line raw source trees or multi-hundred-page raw documents.
-- **Single-Machine Loopback Only (Track 1)**: Binds strictly to `127.0.0.1` and does not expose public internet endpoints or multi-device cloud sync out of the box.
-- **Curation Quality Matters for Tier 0**: Tier 0 achieves `97.7%–100%` bilingual recall when memories are distilled with clean facts and bilingual `search_terms`. Dumping raw uncurated chat logs directly without curation works best with Tier 1A/1B embeddings or the opt-in LLM Auto-Curator enabled.
+### Where SynapseVault Wins (Core Advantage Zone)
+
+| Dimension | SynapseVault v1.1 Sweet Spot | Why It Matters in Daily Work |
+| --- | --- | --- |
+| **Cross-Tool Local Hub** | Unified memory across **Cursor, Claude Code, Codex, Antigravity, DeepSeek Harness (`dsh`), and any MCP client** | One local SQLite vault instead of fragmented per-IDE rules; strictly **read-only** session scanning never mutates original tool logs. |
+| **Zero-Infra Footprint** | Pure Python 3.11+ stdlib (`~17–25 MB` RAM, **`0 MB` VRAM**, zero Docker / Postgres / Neo4j) | Runs effortlessly on laptops without GPUs or containers, with instant Tier 0 fallback even offline. |
+| **Governance & Auditability** | Version chains (`memory_revisions`), CAS optimistic locks, anti-resurrection tombstones, 4-tier RBAC `scoped_tokens`, persisted **`recall_traces`**, and `[#id vN]` provenance | When an Agent acts on a wrong memory, you can trace the exact `trace_id`, memory ID, version, client, and score — then correct, suppress, or tombstone it. |
+| **Tight-Budget Recall Quality** | **MMR diversity reranking** + **guaranteed `pinned` guardrail slots** + **3-layer Progressive Disclosure MCP** (`memory_index` → `memory_timeline` → `memory_get`) | Preserves parallel facts and critical project rules under tight Top-3/4 per-turn budgets, while keeping active MCP exploration ultra-lean. |
+| **Modular Upgrade Potential** | Strict 4-layer DAG + **8 swappable Layer 0 `Protocol` contracts** + AST-enforced `<= 550`-line module ceiling | Swap in custom rerankers (`DiversityReranker`), external trace sinks (`RecallTraceStore`), embeddings (`EmbeddingProvider`), or exporters (`MemoryExporter`) without touching core domain logic. |
+| **Scale Sweet Spot** | Dozens to **~10,000 distilled atomic facts, rules, preferences, and debugging decisions** per local vault | Sub-10 ms Tier 0 lexical + MaxSim + MMR latency without index bloat. |
+
+### Honest Boundaries (When Another Architecture Fits Better)
+
+| Workload / Requirement | Better-Suited Category & Examples | SynapseVault Position |
+| --- | --- | --- |
+| **Full-Codebase or 500-Page Raw PDF RAG** | Dedicated code/document RAG indexers | SynapseVault stores distilled atomic facts & decisions, not raw 100k-line source trees or raw book PDFs. |
+| **Million-Entity Enterprise Temporal Knowledge Graph** | Server-backed graph/DB systems (**Zep / Graphiti**, **Hindsight**, **Mem0** cloud/Postgres/Neo4j) | SynapseVault deliberately avoids Neo4j/Postgres/Docker to stay single-file local and zero-ops. |
+| **Autonomous Stateful Agent OS Runtime** | Self-editing runtime frameworks (**Letta / MemGPT**) | SynapseVault is a tool-agnostic external vault (MCP + Hook), not a replacement Agent runtime. |
+| **Obsidian-First Manual Note Editing** | File-first Markdown vaults (**Basic Memory**, **ByteRover**) | SQLite is SynapseVault's transactional source of truth; use `synapsevault export-md` whenever you want a clean, read-only, Git-diffable Markdown mirror. |
+| **Multi-Device Public Cloud Sync** | Hosted memory APIs (**Supermemory**, **Mem0 Cloud**) | Track 1 binds strictly to `127.0.0.1` loopback for privacy; multi-vault/remote sync lives in future Track 2 via the `SyncTransport` contract. |
 
 ---
 
-## Measured Benchmarks (Tier 0 Zero-Model · 0 MB VRAM)
+## Measured Benchmarks (Honest Dual-Baseline)
+
+We separate **structured retrieval ablations** (comparing against strong structured baselines on the same vault) from **raw-history compression** (comparing against re-reading raw chat logs) so every number has a clear, reproducible baseline.
+
+### 1. Structured Retrieval Ablation (`python -m eval.benchmark_ablation` · v1.1)
+
+Tested on compound queries containing 3× near-duplicate paraphrases + distinct parallel facts, pinned project guardrails, and bi-temporal supersession:
+
+| Retrieval Strategy | Multi-Fact Coverage | Pinned Guardrail Adherence | Bi-Temporal `as_of` | Avg Injected Tokens | Trace Audit | P95 Latency |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Top-10` Unfiltered Lexical | `100.0%` | `16.7%` | — | `184.0` | `0.0%` | `5.52 ms` |
+| `Top-3` Nearest-Neighbor (No MMR, No Guardrail) | `50.0%` *(near-dupes crowd out parallel facts)* | `0.0%` | — | `72.8` | `0.0%` | `4.32 ms` |
+| `Top-3` Pure MMR (`λ=0.65`) | **`100.0%`** (**+50.0 pp**) | — | — | `~73` | — | `< 6 ms` |
+| **SynapseVault v1.1** *(1 Guardrail + 3 MMR + `recall_traces`)* | **`100.0%`** (**+50.0 pp** vs Top-3) | **`100.0%`** | **`100.0%`** | **`100.5`** (**45.4% saved** vs Top-10) | **`100.0%`** | **`15.02 ms`** *(incl. SQLite trace write)* |
+
+### 2. Core Bilingual Stress & Raw-History Comparison (`python -m eval.benchmark_v2` · Tier 0 · 0 MB VRAM)
 
 | Metric | Baseline | SynapseVault (Tier 0) | Improvement |
 | --- | --- | --- | --- |
-| **Context Tokens** (4 real multi-Agent sessions) | `27,502` user-only tokens (`1.75M` full raw JSONL) | **`59.6` avg tokens** per top-3 injection (max `97`) | **99.78% saved** (`461×` smaller) |
-| **Retrieval Latency** | `233.2 ms` brute-force scan across 40 local logs | **`4.94 ms`** P95 in-process (`6.34 ms` P50 @ 1,000 memories) | **`47×` faster** (`37×` @ 1k scale) |
-| **Real-World Recall** (12 cross-Agent queries) | `0%` cold start · `58.3%` naive keyword search | **`100.0%` Recall@1** (`12/12`, MRR `1.000`) | **+41.7 pp** over naive search |
-| **Bilingual Stress Recall** (44 queries + 1,000 memories) | `63.6%` R@1 / `68.2%` R@5 naive search | **`97.7%` R@1 / `100.0%` R@5** (`0` leaks) | **+34.1 pp R@1 / +31.8 pp R@5** |
+| **Context Tokens vs Raw History** *(4 real multi-Agent sessions)* | `27,502` user-only tokens (`1.75M` full raw JSONL) | **`59.6` avg tokens** per top-3 injection (max `97`) | **99.78% saved vs raw full history** (`461×` smaller) |
+| **Retrieval Latency** | `233.2 ms` brute-force scan across 40 local logs | **`4.93 ms`** P95 in-process (`6.34 ms` P50 @ 1,000 memories) | **`47×` faster** (`37×` @ 1k scale) |
+| **Real-World Recall** *(12 cross-Agent queries)* | `0%` cold start · `58.3%` naive keyword search | **`100.0%` Recall@1** (`12/12`, MRR `1.000`) | **+41.7 pp** over naive search |
+| **Bilingual Stress Recall** *(44 queries + 1,000 memories)* | `63.6%` R@1 / `68.2%` R@5 naive search | **`97.73%` R@1 / `100.0%` R@5** (`0` leaks) | **+34.1 pp R@1 / +31.8 pp R@5** |
 | **Idle Footprint** | Heavy resident embedding / vector DB containers | **`~17–25 MB` RAM · `0 MB` VRAM** | Pure stdlib SQLite WAL + FTS5 |
 
 ---
@@ -100,10 +129,11 @@ flowchart TD
 ## Key Features
 
 - **3 Connection Modes for Every Agent (User-Selectable)**:
-  - **Mode A (Automatic Per-Turn Injection)**: Native host bridge for `dsh`; real fail-closed `hook-inject` CLI for Claude Code (`UserPromptSubmit`), Cursor (`beforeSubmitPrompt`), and generic prompt hooks.
-  - **Mode B (Standard MCP Tools)**: 12-tool zero-dependency MCP stdio server (`memory_search`, `memory_capture`, `memory_consolidate_pull/commit`, `memory_relate`, etc.).
-  - **Mode A + B Together**: Automatic per-turn recall + full MCP read/write/curation tools.
+  - **Mode A (Automatic Per-Turn Injection)**: Native host bridge for `dsh`; fail-closed `hook-inject` CLI for Claude Code (`UserPromptSubmit`), Cursor (`beforeSubmitPrompt`), and generic hooks — now emitting `trace_id`, guaranteed `[PINNED #id vN ...]` guardrails, and `[#id vN @machine/client]` provenance.
+  - **Mode B (Standard MCP Tools — 16 Tools)**: Zero-dependency MCP stdio server covering standard CRUD/search/curation/relations/vectors plus **3-Layer Progressive Disclosure** (`memory_index`, `memory_timeline`, `memory_get`) and **`memory_traces`** audit inspection.
+  - **Mode A + B Together**: Automatic per-turn recall + full MCP read/write/progressive-disclosure/audit tools.
 - **Strictly Read-Only Multi-Agent Session Scanner**: Auto-discovers local logs from Antigravity, Codex, DeepSeek Harness (`.jsonl.zstd` & `projcache`), Cursor (`agent-transcripts/*.jsonl` & read-only `state.vscdb`), Claude Code, plus persistent custom scan folders (`.jsonl`, `.json`, `.md`, `.txt`).
+- **Auditable Governance & Markdown Mirror**: Full `memory_revisions` version history, anti-resurrection tombstones, 4-tier RBAC `scoped_tokens`, persisted `recall_traces` (`synapsevault traces`), `pin` guardrails (`synapsevault pin <id>`), and deterministic read-only Markdown export (`synapsevault export-md --out ./mirror`).
 - **Opt-In Full-Auto Loop**: Background incremental read-only watcher + OpenAI-compatible Cloud/Local LLM Auto-Curator (disabled by default for zero idle overhead).
 - **Zero-CDN Bilingual Web Console (`ZH` / `EN`)**: Agent Mount Manager, Memory Search/Edit/History, Dynamic Topics, Inbox Curation, 2D Knowledge Graph, and an interactive 4-step Quick-Start Guide.
 
@@ -163,20 +193,23 @@ Help me deploy and mount SynapseVault (https://github.com/Krittof/SynapseVault) 
 
 | OS | Daemon & Core | Credential Protection | Auto-Start Script | Verified |
 | --- | --- | --- | --- | --- |
-| **Windows 10 / 11** | Python 3.11+ stdlib, `msvcrt` lock | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask` (`conhost --headless`) | Full 36-test suite PASS |
-| **Linux (Ubuntu / Debian / Arch)** | Python 3.11+ stdlib, `fcntl` lock | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | Full 36-test suite PASS (WSL2 Ubuntu 24.04) |
-| **macOS (Apple Silicon / Intel)** | Python 3.11+ stdlib, `fcntl` lock, `resource` RSS | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | POSIX paths, `launchd` plist & `install.sh` syntax verified |
+| **Windows 10 / 11** | Python 3.11+ stdlib, `msvcrt` lock | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask` (`conhost --headless`) | Full 43-test suite PASS |
+| **Linux (Ubuntu / Debian / Arch)** | Python 3.11+ stdlib, `fcntl` lock | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | Full 43-test suite PASS (GitHub CI & WSL2) |
+| **macOS (Apple Silicon / Intel)** | Python 3.11+ stdlib, `fcntl` lock, `resource` RSS | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | Full 43-test suite PASS (GitHub CI) |
 
 ---
 
 ## Verification & Benchmarks
 
 ```bash
-# Full 36-test suite (architecture guards, RBAC, MCP, hooks, scanners, automation)
+# Full 43-test suite (architecture guards, RBAC, MCP 16 tools, hooks, MMR, traces, bi-temporal, export)
 python -m unittest discover -s tests/v2 -v
 
 # Bilingual Tier 0 Recall@5 benchmark
 python -m eval.benchmark_v2
+
+# Structured ablation benchmark (Top-10 vs Top-3 No-MMR vs SynapseVault v1.1 MMR + Guardrail + Trace)
+python -m eval.benchmark_ablation
 ```
 
 ---

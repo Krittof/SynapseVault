@@ -16,7 +16,7 @@ import threading
 import uuid
 from typing import Callable
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _V2_DDL: tuple[str, ...] = (
     """
@@ -207,10 +207,60 @@ def _migrate_to_v2(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 2")
 
 
+def _migrate_to_v3(conn: sqlite3.Connection) -> None:
+    """Apply additive v3 schema upgrades: persisted recall_traces audit table + v1.1 memory columns."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS recall_traces (
+            trace_id         TEXT PRIMARY KEY,
+            created_at       TEXT NOT NULL,
+            source_client    TEXT NOT NULL DEFAULT 'unknown',
+            machine          TEXT NOT NULL DEFAULT 'local',
+            channel          TEXT NOT NULL DEFAULT 'search',
+            scope            TEXT NOT NULL DEFAULT 'personal',
+            query_sha256     TEXT NOT NULL,
+            query_preview    TEXT NOT NULL DEFAULT '',
+            tier             TEXT NOT NULL DEFAULT 'tier0_lexical_maxsim',
+            degraded         INTEGER NOT NULL DEFAULT 0 CHECK(degraded IN (0, 1)),
+            reason           TEXT NOT NULL DEFAULT 'ok',
+            mmr_applied      INTEGER NOT NULL DEFAULT 0 CHECK(mmr_applied IN (0, 1)),
+            guaranteed_count INTEGER NOT NULL DEFAULT 0,
+            returned_items   TEXT NOT NULL DEFAULT '[]',
+            global_revision  INTEGER NOT NULL DEFAULT 0,
+            elapsed_ms       REAL NOT NULL DEFAULT 0.0
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_traces_created ON recall_traces(created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_recall_traces_client ON recall_traces(source_client, created_at DESC)")
+
+    existing_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    add_cols: tuple[tuple[str, str], ...] = (
+        ("pinned", "INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1))"),
+        ("importance", "REAL NOT NULL DEFAULT 1.0"),
+        ("hit_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_hit_at", "TEXT"),
+        ("event_time", "REAL"),
+    )
+    for col_name, col_ddl in add_cols:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE memories ADD COLUMN {col_name} {col_ddl}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_pinned ON memories(scope, pinned, status, suppressed)")
+
+    v3_defaults = {
+        "recall_trace_enabled": "1",
+        "recall_trace_max_rows": "5000",
+    }
+    for k, v in v3_defaults.items():
+        conn.execute("INSERT OR IGNORE INTO library_meta(key, value) VALUES(?, ?)", (k, v))
+    conn.execute("PRAGMA user_version = 3")
+
+
 # Ordered incremental schema migrations: (target_version, migration_fn)
-# Future Track 2 / v3 upgrades simply append (3, _migrate_to_v3), etc.
+# Future Track 2 / v4 upgrades simply append (4, _migrate_to_v4), etc.
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_to_v2),
+    (3, _migrate_to_v3),
 )
 
 
