@@ -3,66 +3,77 @@
 **English** | [简体中文](README.zh-CN.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [新手保姆级引导](docs/BEGINNER_GUIDE.zh-CN.md)
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#architecture--memory-pipeline)
+[![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
 [![License: MIT](https://img.shields.io/badge/license-MIT-818cf8)](LICENSE)
+[![SynapseVault MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/Krittof/SynapseVault/badges/score.svg)](https://glama.ai/mcp/servers/Krittof/SynapseVault)
 
-**SynapseVault** (`llm-memory-local`) is an ultra-lightweight, local-first, **zero-dependency Python 3.11+ standard-library** unified long-term memory library for multi-Agent AI workflows.
+**SynapseVault** (`llm-memory-local`) is a **beyond-naive-vector-DB**, local-first, **zero-dependency Python 3.11+ standard-library** structured long-term memory hub for multi-Agent AI workflows.
 
 Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, or any MCP-compatible AI assistant.
 
 ---
 
-## Multi-Tier Adaptive Memory Retrieval
+## Design Philosophy & Architecture
 
-SynapseVault ships with a **3-Tier Adaptive Retrieval Engine** so you can start with zero hardware/API requirements and scale up seamlessly whenever needed:
+### 1. Why Not a Naive Vector DB?
 
-| Tier | Mode | Runtime Requirements | Memory / VRAM | Retrieval Strategy | Best For |
+Dumping raw chat chunks into a vector database and fetching Top-K by cosine similarity breaks down quickly for long-term coding-agent memory. Modern coding agents (such as Claude Code's `CLAUDE.md` + `MEMORY.md` index and Codex's layered `AGENTS.md` + `MEMORY.md`) have shifted away from naive vector RAG toward **structured, layered, index-first memory**.
+
+SynapseVault follows that same structured paradigm — and extends it **across tools** (bridging Cursor, Claude Code, Codex, Antigravity, `dsh`, and MCP clients through one local SQLite vault) by directly addressing the 4 failure modes of pure vector memory:
+
+| Failure Mode of Pure Vector Memory | SynapseVault's Structured Solution |
+| --- | --- |
+| **No Time, Version, or Forgetting Semantics** *(old & new decisions collide)* | **Bi-temporal `as_of` validity** + **CAS version chains** (`memory_revisions`) + **`supersedes` / `contradicts` relations** + **Decay / Suppress / Anti-resurrection Tombstones** |
+| **Semantic Similarity ≠ Rule Criticality** *(zero-overlap project guardrails get missed)* | Explicit **`pinned` Guaranteed Guardrail Slots** (`[PINNED #id vN ...]`) that are never crowded out under tight Top-3/4 budgets |
+| **Near-Duplicate Crowding in Top-K** *(3 paraphrases of one topic drop parallel facts)* | Pure-stdlib **MMR Diversity Reranking** (`ratio-to-max` scale-invariant normalization), lifting compound multi-fact coverage from `50.0%` → **`100.0%`** |
+| **Black-Box Un-Auditable Chunks** *(cannot trace which memory caused a bad answer)* | Persisted **`recall_traces`** audit table (`trace_id` + `[#id vN @machine/client]`), **3-Layer Progressive Disclosure MCP** (`memory_index` → `memory_timeline` → `memory_get`), and read-only Git-diffable **Markdown Mirror** (`export-md`) |
+
+### 2. Two Orthogonal Layers: Lifecycle Forgetting vs. Optional Vector Fallback
+
+SynapseVault intentionally separates **memory lifecycle governance** from **optional vector retrieval**:
+
+- **Forgetting & Lifecycle Governance (`Decay` / `Suppress` / `Tombstone` / `Revisions`)** governs *what stays true over time*: stale `transient` notes gently decay while frequently verified memories get bounded access reinforcement (`pinned`, `persona`, and `user_profile` are immune to decay); wrong entries can be version-corrected, soft-suppressed, or permanently tombstoned so re-scans never resurrect them.
+- **Optional Vector Retrieval (`Tier 1A` / `Tier 1B`)** is strictly a **semantic blind-spot fallback**, *not* the primary engine. Its sole job is rescuing **zero-lexical-overlap** paraphrases or cross-lingual queries — for example, when a memory is stored only in Chinese (`每天上午习惯喝冰美式咖啡`) without English `search_terms` and later queried in English (`"What caffeinated beverage do I prefer in the morning?"`). Every vector call races against a **620–750 ms deadline** with Query Vector LRU caching and falls back seamlessly to Tier 0 on timeout or offline mode.
+
+### 3. 3-Tier Adaptive Retrieval Engine
+
+Start with zero hardware or API requirements in **Tier 0** (`97.73%` Recall@1 / `100.0%` Recall@5 on curated bilingual memories), and opt into Tier 1 semantic fallback only when needed:
+
+| Tier | Role | Runtime Requirements | Memory / VRAM | Retrieval Strategy | Best For |
 | --- | --- | --- | --- | --- | --- |
-| **Tier 0** *(Default)* | Zero-Model Lexical + Relational | Pure Python 3.11+ stdlib (SQLite WAL + FTS5) | `~17–25 MB` RAM · **`0 MB` VRAM** | NFKC + CJK 2-gram + BM25 + 3× bilingual `search_terms` + clause MaxSim + 1-hop relations | Everyday local use, laptops without GPUs, 100% offline privacy |
-| **Tier 1A** *(Optional)* | Cloud / Remote Embedding Hybrid | Any OpenAI-compatible `/v1/embeddings` API | `~20–28 MB` RAM · **`0 MB` VRAM** | Tier 0 + Cosine Vector Search fused via **RRF** + Query Vector LRU Cache + **620–750 ms** timeout fallback to Tier 0 | Fuzzy semantic phrasing & cross-concept matching without local GPU |
-| **Tier 1B** *(Optional)* | Local On-Demand GGUF Embedding | Local `llama-server` + `.gguf` embedding model | **`0 MB` idle VRAM** (spawns on backfill, exits immediately) | Batch-syncs local vectors on demand, then serves Tier 1 Hybrid RRF offline | 100% offline semantic search on machines with a local GPU/CPU |
+| **Tier 0** *(Default Primary)* | Zero-Model Structured Lexical + Relational | Pure Python 3.11+ stdlib (SQLite WAL + FTS5) | `~17–25 MB` RAM · **`0 MB` VRAM** | NFKC + CJK 2-gram + BM25 + 3× bilingual `search_terms` + clause MaxSim + dual-scope + 1-hop relations + MMR | Everyday local use, no-GPU laptops, 100% offline privacy |
+| **Tier 1A** *(Optional Fallback)* | Cloud / Remote Semantic Blind-Spot Plug-in | Any OpenAI-compatible `/v1/embeddings` API | `~20–28 MB` RAM · **`0 MB` VRAM** | Tier 0 + Cosine Vector Search fused via **RRF** + Query Vector LRU + **620–750 ms** fail-closed fallback to Tier 0 | Zero-overlap cross-lingual / fuzzy phrasing without local GPU |
+| **Tier 1B** *(Optional Fallback)* | Local On-Demand GGUF Semantic Plug-in | Local `llama-server` + `.gguf` embedding model | **`0 MB` idle VRAM** (spawns on backfill, exits immediately) | Batch-syncs local vectors on demand, then serves Tier 1 Hybrid RRF offline | 100% offline semantic fallback on machines with local GPU/CPU |
 
----
+### 4. End-to-End Capture, Governance & Retrieval Flow
 
-## Memory Algorithm Overview & Flowcharts
-
-### 1. Memory Lifecycle (Capture → Filter → Curate → Store)
-
-1. **Multi-Channel Capture (Read-Only / Event / MCP)**: Raw turns enter via MCP `memory_capture`, native `dsh` bridge, manual selection, or the opt-in read-only incremental session watcher.
-2. **Safety Policy & Idempotency**: Every item passes secret/credential & user `blocked_terms` screening and 5-tuple deduplication before entering the **Staging Inbox**.
-3. **Distillation & Curation**: Either manually in WebUI, via a `curator`-role Agent, or via the opt-in Cloud/Local LLM Auto-Curator, noisy chat logs are distilled into concise atomic memories (`user_profile`, `episode`, `transient`), enriched with bilingual `search_terms` and directed 1-hop typed relations (`depends_on`, `related`, `supersedes`, `contradicts`, `elaborates`).
-4. **Atomic Persistence & Integrity**: Stored in a single local SQLite WAL database with optimistic version locking (CAS), full revision history, and anti-resurrection tombstones on permanent `forget`.
-
-### 2. Multi-Tier Retrieval, MMR Diversity, Guardrails & Audit Pipeline (v1.1)
-
-1. **Query Normalization & Fast Abstention**: Small talk (`hi`, `thanks`, `你好`) abstains immediately (`0` noise injected). Substantive queries are normalized via NFKC, CJK 2-gram tokenization, and exact identifier extraction (ports, error codes, file names).
-2. **Tier 0 Scoring + Bi-Temporal & Decay Weighting**: Combines FTS5 **BM25**, **3× weighted bilingual `search_terms`**, **clause-level MaxSim**, **dual-scope joint recall** (`project:<slug>` boosted `1.15×` + `personal` baseline), **bi-temporal `as_of` validity**, and gentle **recency decay × access reinforcement** (`pinned` / `persona` / `user_profile` are immune to decay).
-3. **Tier 1 Hybrid Race + Fail-Closed Fallback**: When Tier 1A/1B vectors exist, query embeddings check an in-memory **LRU cache** first; live embedding calls race against a strict **620–750 ms deadline** and fuse via **Reciprocal Rank Fusion (RRF)**. Any timeout or network error falls back cleanly to Tier 0.
-4. **MMR Diversity Reranking & Guaranteed Guardrail Slots**: Candidates pass through a swappable **MMR (`DiversityReranker`)** stage (`λ = 0.72` default) so tight Top-3 budgets preserve parallel distinct facts instead of returning near-duplicate paraphrases. Explicitly `pinned` project/personal guardrails receive dedicated **guaranteed slots** (`[PINNED #id vN ...]`) that are never crowded out.
-5. **Persisted Recall Trace Audit & Safe Framing**: Every injection is persisted to SQLite **`recall_traces`** (`trace_id`, client, scope, returned `#id vN`, per-channel scores, MMR/guardrail flags, degradation reason) and wrapped in `<long_term_memory_context trace_id="...">` with explicit `[#id vN @machine/client]` provenance tags. Suppressed and forgotten memories remain strictly excluded (`0%` leak rate).
+1. **Read-Only Capture & Safety Screening**: Turns enter via MCP `memory_capture`, native `dsh` bridge, manual import, or the opt-in read-only incremental watcher (never mutates source logs), pass secret/`blocked_terms` checks and 5-tuple idempotency into the **Staging Inbox**.
+2. **Distillation & Lifecycle Persistence**: WebUI curation, a `curator` Agent, or the opt-in LLM Auto-Curator distills atomic memories (`user_profile`, `episode`, `transient`) with bilingual `search_terms` and 1-hop typed relations into SQLite WAL with CAS version chains and anti-resurrection tombstones.
+3. **Adaptive Recall, MMR, Guardrails & Audit**: Substantive queries skip small talk, apply bi-temporal `as_of` + gentle decay/reinforcement, score via Tier 0 (plus optional Tier 1 RRF race), rerank with **MMR**, reserve **Pinned Guardrail Slots**, exclude suppressed/forgotten records (`0%` leaks), persist a **`recall_traces`** audit record, and wrap output in `<long_term_memory_context trace_id="...">` with `[#id vN @machine/client]` provenance.
 
 ```mermaid
 flowchart TD
-  subgraph Ingest["1. Capture & Curation Pipeline"]
-    SRC["Agents & Local Logs\n(Cursor / Claude / Codex / dsh / Antigravity)"] -->|"MCP / Hook / Strictly Read-Only Scan"| POL["Secret & Blocked-Term Policy\n+ 5-Tuple Idempotency"]
+  subgraph Ingest["1. Capture, Curation & Lifecycle Governance"]
+    SRC["Multi-Agent Logs & Clients\n(Cursor / Claude / Codex / dsh / Antigravity)"] -->|"MCP / Hook / Strictly Read-Only Scan"| POL["Secret & Blocked-Term Policy\n+ 5-Tuple Idempotency"]
     POL --> INBOX["Staging Inbox (SQLite)"]
-    INBOX -->|"WebUI / Curator Agent / Opt-In LLM Auto-Curator"| DISTILL["Distilled Memories + Bilingual search_terms\n+ 1-Hop Typed Relations + Version Chain"]
-    DISTILL --> DB[("SQLite WAL + FTS5\n+ Recall Traces + Optional Vector Cache")]
+    INBOX -->|"WebUI / Curator Agent / Opt-In LLM Auto-Curator"| DISTILL["Atomic Memories + Bilingual search_terms\n+ 1-Hop Relations + CAS Version Chain"]
+    DISTILL --> LIFE["Lifecycle Governance\nBi-Temporal as_of · Decay · Suppress · Tombstone"]
+    LIFE --> DB[("Single-File SQLite WAL + FTS5\n+ Recall Traces + Optional Vector Cache")]
   end
 
-  subgraph Recall["2. Multi-Tier Adaptive Retrieval & Audit Pipeline (v1.1)"]
-    Q["Incoming User Query\n(MCP 16 Tools / Hook / Host Recall)"] --> ABST{"Small-Talk\nAbstention?"}
+  subgraph Recall["2. Structured Recall, Optional Semantic Fallback & Audit"]
+    Q["Incoming Query\n(Hook / 16-Tool Progressive MCP / Host Recall)"] --> ABST{"Small-Talk\nAbstention?"}
     ABST -->|"Yes"| EMPTY["Return Empty (0 Noise)"]
-    ABST -->|"No"| NORM["NFKC + CJK 2-gram + Identifier Split\n+ Bi-Temporal as_of Window"]
-    NORM --> T0["Tier 0 Core\nBM25 + 3x search_terms + Clause MaxSim\n+ Dual-Scope + Gentle Decay/Reinforcement"]
-    NORM --> T1{"Tier 1A/1B\nVectors Active?"}
-    T1 -->|"Yes (<= 750ms Race + LRU)"| VEC["Cosine Vector Search"]
-    T1 -->|"No / Timeout Fallback"| RRF["RRF Fusion -> MMR Diversity Rerank\n+ 1-Hop Relation Expansion"]
+    ABST -->|"No"| NORM["NFKC + CJK 2-gram + Identifier Split\n+ Bi-Temporal as_of Validity Filter"]
+    NORM --> T0["Tier 0 Primary Engine (0 MB VRAM)\nBM25 + 3x search_terms + Clause MaxSim\n+ Dual-Scope + Gentle Decay/Reinforcement"]
+    NORM --> T1{"Optional Tier 1A/1B\nSemantic Fallback?"}
+    T1 -->|"Enabled (<= 750ms Race + LRU)"| VEC["Cosine Semantic Rescue\n(Zero-Overlap Paraphrases)"]
+    T1 -->|"Off / Timeout Fallback"| RRF["RRF Fusion -> MMR Diversity Rerank\n+ 1-Hop Relation Expansion"]
     T0 --> RRF
     VEC --> RRF
-    RRF --> GUARD["Merge Guaranteed Pinned Guardrail Slots\nExclude Suppressed/Forgotten + Persist recall_traces"]
-    GUARD --> OUT["Inject Auditable Top-K Context\n(trace_id + #id vN @machine/client)"]
+    RRF --> GUARD["Merge Guaranteed Pinned Guardrails\nBlock Suppressed/Tombstoned + Persist recall_traces"]
+    GUARD --> OUT["Inject Auditable Budgeted Context\n(trace_id + #id vN @machine/client)"]
   end
 
   DB -.-> T0
@@ -94,6 +105,7 @@ No single memory architecture wins every workload. SynapseVault is intentionally
 | **Full-Codebase or 500-Page Raw PDF RAG** | Dedicated code/document RAG indexers | SynapseVault stores distilled atomic facts & decisions, not raw 100k-line source trees or raw book PDFs. |
 | **Million-Entity Enterprise Temporal Knowledge Graph** | Server-backed graph/DB systems (**Zep / Graphiti**, **Hindsight**, **Mem0** cloud/Postgres/Neo4j) | SynapseVault deliberately avoids Neo4j/Postgres/Docker to stay single-file local and zero-ops. |
 | **Autonomous Stateful Agent OS Runtime** | Self-editing runtime frameworks (**Letta / MemGPT**) | SynapseVault is a tool-agnostic external vault (MCP + Hook), not a replacement Agent runtime. |
+| **Single-Tool Built-In Markdown Memory** | Native per-tool files (**Claude Code `MEMORY.md`**, **Codex `AGENTS.md`**) | Complementary, not mutually exclusive: keep static repo instructions in `CLAUDE.md`/`AGENTS.md`, and use SynapseVault to bridge dynamic memory across all your tools and scale past 200-line file limits. |
 | **Obsidian-First Manual Note Editing** | File-first Markdown vaults (**Basic Memory**, **ByteRover**) | SQLite is SynapseVault's transactional source of truth; use `synapsevault export-md` whenever you want a clean, read-only, Git-diffable Markdown mirror. |
 | **Multi-Device Public Cloud Sync** | Hosted memory APIs (**Supermemory**, **Mem0 Cloud**) | Track 1 binds strictly to `127.0.0.1` loopback for privacy; cross-device self-hosted sync is available in [Track 2 (`llm-memory-hub Pro`)](#free-local-track-1-vs-self-hosted-hub-pro-track-2) via the `SyncTransport` contract. |
 

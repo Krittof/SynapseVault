@@ -2,62 +2,72 @@
 
 [English](README.md) | **简体中文** | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [Beginner Guide (EN)](docs/BEGINNER_GUIDE.md)
 
-**SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**本地优先、纯 Python 3.11+ 标准库、零第三方依赖**统一长期记忆库。
+**SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
 让你在 **Cursor**、**Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek Harness (`dsh`)** 及任意 MCP 客户端之间自由切换，不再反复重复你的个人习惯、项目架构决策和排错结论。
 
 ---
 
-## 多档自适应记忆检索（3-Tier Adaptive Retrieval）
+## 设计思路与核心原理
 
-内置三档自适应记忆检索架构：默认零门槛开箱即用，也可按需平滑升级到混合语义向量检索：
+### 1. 为什么不以“纯向量记忆库”打底？
 
-| 档位 | 模式 | 运行依赖 | 内存 / 显存占用 | 检索策略 | 适用场景 |
+把聊天记录切片扔进向量库、靠余弦相似度捞 Top-K 的传统 RAG 方案，已被实践证明做不好 Agent 长期记忆。当前主流编码 Agent（例如 Claude Code 的 `CLAUDE.md` + `MEMORY.md` 索引按需展开、Codex 的三级 `AGENTS.md` + `MEMORY.md`）都已放弃重型纯向量库，转向**分层结构化 + 索引渐进披露 + 显式整理**。
+
+SynapseVault 沿着同一代结构化路线设计，并进一步打通**跨工具记忆孤岛**——针对纯向量记忆的 4 大硬伤逐一给出工程解法：
+
+| 传统纯向量记忆的 4 大硬伤 | SynapseVault 的结构化解法 |
+| --- | --- |
+| **没有时间、版本与遗忘概念** *（昨天与今天的决策一起被捞出，模型自我打架）* | **双时态 `as_of` 有效期** + **CAS 乐观锁版本链**（`memory_revisions`）+ **`supersedes` / `contradicts` 关系边** + **温和衰减 / 软抑制 / 防复活墓碑** |
+| **语义相似 ≠ 规则重要** *（“严禁删表”等底线红线与当前问句词面零交集，直接漏掉）* | 显式 **`pinned` 红线保障位**（`[PINNED #id vN ...]`），极窄预算下也永不被动态检索挤出 |
+| **近义扎堆挤占 Top-K 窗口** *（3 条近义笔记霸占前 3，挤掉并列独立事实）* | 纯标准库 **MMR 多样性重排**（`ratio-to-max` 尺度不变归一化），复合多事实覆盖率从 `50.0%` → **`100.0%`** |
+| **黑盒切片不可审阅、无法追责** *（答错了查不清到底注入了哪条记忆）* | 持久化 **`recall_traces`** 审计表（`trace_id` + `[#id vN @machine/client]`）、**16 工具 MCP 3 层渐进披露**（`memory_index` → `memory_timeline` → `memory_get`），以及一键只读 **Markdown 镜像**（`export-md`） |
+
+### 2. 核心职责分离：遗忘生命周期治理 vs 可选向量“语义补盲”
+
+SynapseVault 刻意把**“记与忘的治理”**和**“向量检索”**拆成两个正交层：
+
+- **遗忘与生命周期治理（`Decay` / `Suppress` / `Tombstone` / `Revisions`）** 管的是**“哪些记忆依然有效”**：时效性强的短期碎片（`transient`）会随时间温和衰减，高频命中的经验获得有界访问强化（`pinned` / `persona` / `user_profile` 豁免衰减）；错误记忆可走版本修订、一键软抑制或写入永久防复活墓碑（后续只读重扫绝不复活）。
+- **可选向量检索（`Tier 1A` / `Tier 1B`）** 只是**“语义补盲外挂”**，而**不是**主引擎：专门用于救回**零词面重叠**的跨语种或换词提问——例如库里只存了中文 `每天上午习惯喝冰美式咖啡`（未补英文词），用户却用英文问 `"What caffeinated beverage do I prefer in the morning?"`。开启后走 Query Vector LRU 缓存并在 **620–750 ms** 熔断窗口内与 Tier 0 做 RRF 融合，超时或离线瞬间无感回退 Tier 0。
+
+### 3. 三档自适应检索引擎（默认 Tier 0 零显存主力）
+
+默认零硬件、零 API 开箱即用（在经整理的双语记忆上 Tier 0 即可达到 `97.73%` Recall@1 / `100.0%` Recall@5），需要跨语种语义补盲时再按需开启 Tier 1：
+
+| 档位 | 角色定位 | 运行依赖 | 内存 / 显存占用 | 检索策略 | 适用场景 |
 | --- | --- | --- | --- | --- | --- |
-| **Tier 0（默认）** | 零模型词法 + 关系召回 | 纯 Python 3.11+ 标准库（SQLite WAL + FTS5） | 约 `17–25 MB` 内存 · **`0 MB` 显存** | NFKC + 中文 2-gram + BM25 + 3× 双语 `search_terms` 加权 + 子句 MaxSim + 1-hop 关系扩展 | 日常主力、无独显轻薄本、100% 纯离线隐私环境 |
-| **Tier 1A（可选）** | 云端 / 远程向量混合召回 | 任意 OpenAI 兼容 `/v1/embeddings` 接口 | 约 `20–28 MB` 内存 · **`0 MB` 显存** | Tier 0 + 向量余弦召回经 **RRF** 融合 + Query Vector LRU 缓存 + **620–750 ms** 超时竞速降级回 Tier 0 | 模糊语义改写、跨概念联想且不想本机跑模型 |
-| **Tier 1B（可选）** | 本机按需 GGUF 向量补齐 | 本机 `llama-server` + `.gguf` 向量模型 | **空闲 `0 MB` 显存**（补齐时拉起，跑完立刻退出） | 离线批量补齐本地向量后，日常以纯离线混合 RRF 检索 | 有本机算力且要求 100% 离线语义召回 |
+| **Tier 0（默认主力）** | 零模型结构化词法 + 关系召回 | 纯 Python 3.11+ 标准库（SQLite WAL + FTS5） | 约 `17–25 MB` 内存 · **`0 MB` 显存** | NFKC + 中文 2-gram + BM25 + 3× 双语 `search_terms` + 子句 MaxSim + 双 Scope + 1-hop 关系 + MMR | 日常主力、无独显轻薄本、100% 纯离线隐私环境 |
+| **Tier 1A（可选补盲）** | 云端 / 远程语义补盲外挂 | 任意 OpenAI 兼容 `/v1/embeddings` 接口 | 约 `20–28 MB` 内存 · **`0 MB` 显存** | Tier 0 + 向量余弦经 **RRF** 融合 + Query Vector LRU + **620–750 ms** 超时无感回退 Tier 0 | 零词面重叠的跨语种 / 换词模糊提问且不想本机跑模型 |
+| **Tier 1B（可选补盲）** | 本机按需 GGUF 语义补盲 | 本机 `llama-server` + `.gguf` 向量模型 | **空闲 `0 MB` 显存**（补齐时拉起，跑完即退） | 离线批量补齐本地向量后，日常以纯离线混合 RRF 检索 | 有本机算力且要求 100% 离线语义补盲 |
 
----
+### 4. 端到端写入、治理与召回流程图
 
-## 记忆算法概要与流程图
-
-### 1. 写入与提炼链路（捕获 → 脱敏 → 整理 → 落盘）
-
-1. **多通道只读捕获**：通过 MCP `memory_capture`、`dsh` 原生桥、手动导入或可选的后台只读增量监听，采集各 Agent 的真实用户发言（绝不改动原软件日志）。
-2. **安全拦截与 5 元组幂等**：所有内容先经过疑似密钥/Token 及自定义 `blocked_terms` 过滤，并按 `(scope, source_client, machine, session_ref, event_key)` 幂等去重进入 **收件箱（Staging Inbox）**。
-3. **提炼整理与建关系**：在 WebUI 手动入库、交给 `curator` 整理者 Agent，或开启可选的云端/本地 LLM 自动整理器，将杂乱对话提炼为精炼原子记忆（`user_profile` 个人偏好 / `episode` 项目事实 / `transient` 短期备忘），补充中英双语检索词（`search_terms`）并建立 1-hop 类型关系边（`depends_on` / `related` / `supersedes` / `contradicts` / `elaborates`）。
-4. **原子存储与防复活**：单文件 SQLite WAL 存储，修订采用乐观锁（CAS）保留完整修订历史，永久遗忘写入防复活墓碑。
-
-### 2. 多档自适应召回、MMR 去冗余、保障位与审计链路（v1.1）
-
-1. **规范化与寒暄静音**：对纯寒暄（如 `你好` / `thanks`）自动静音（0 噪声注入）；对有效查询执行 NFKC 规范化、中文 2-gram 切分及精确标识符通道提取（端口号、错误码、文件名）。
-2. **Tier 0 打分 + 双时态与温和衰减**：融合 SQLite FTS5 **BM25**、**3× 双语 `search_terms` 权重**、**子句级 MaxSim**、**双 Scope 联合召回**（当前项目 `project:<slug>` 享 `1.15×` 加权，同时联合 `personal` 个人基线）、**双时态 `as_of` 时间点过滤**，以及温和的 **时间衰减 × 访问强化**（`pinned` / `persona` / `user_profile` 豁免衰减）。
-3. **Tier 1 并发竞速与 RRF 融合**：开启向量后优先命中内存 **Query Vector LRU 缓存**；实时向量请求与 Tier 0 并发竞速，严格受 **620–750 ms** 熔断保护，通过 **RRF（倒数排名融合）** 合并排序，网络异常或超时瞬间无感降级为 Tier 0。
-4. **MMR 多样性重排与红线保障位**：候选池经过可插拔 **MMR（`DiversityReranker`，默认 `λ=0.72`）** 去冗余重排，防止 Top-3 极窄预算下近义条目扎堆挤掉并列事实；同时为显式 `pinned` 项目/全局红线保留独立**保障位**（`[PINNED #id vN ...]`），确保底线规则永不被挤出。
-5. **持久化召回审计与安全封装**：每次召回自动写入 SQLite **`recall_traces`**（记录 `trace_id`、客户端、作用域、返回 `#id vN`、通道得分、MMR/保障位状态与降级原因），并在注入文本中透传 `trace_id` 与 `[#id vN @machine/client]` 溯源锚点。已抑制/已遗忘记忆严格隔离（泄露率 `0%`）。
+1. **只读捕获与安全拦截**：通过 MCP `memory_capture`、`dsh` 原生桥、手动导入或可选后台只读监听采集发言（绝不改动原软件日志），经密钥/屏蔽词拦截与 5 元组幂等去重进入 **收件箱（Staging Inbox）**。
+2. **提炼整理与生命周期落盘**：通过 WebUI、`curator` Agent 或可选 LLM 自动整理器提炼原子记忆（`user_profile` / `episode` / `transient`），补充双语 `search_terms` 与 1-hop 关系边，写入单文件 SQLite WAL（附带 CAS 版本链、双时态窗口与防复活墓碑）。
+3. **自适应召回、MMR、保障位与审计**：自动静音寒暄，结合双时态 `as_of` 与温和衰减/访问强化在 Tier 0（及可选 Tier 1 RRF 竞速）打分，经 **MMR** 去冗余并合并 **Pinned 红线保障位**，严格剔除抑制/遗忘记忆（泄露率 `0%`），落盘 **`recall_traces`** 审计记录并封装 `<long_term_memory_context trace_id="...">`（带 `[#id vN @machine/client]` 溯源锚点）。
 
 ```mermaid
 flowchart TD
-  subgraph Ingest["1. 写入与提炼链路"]
+  subgraph Ingest["1. 写入提炼与生命周期治理链路"]
     SRC["多 Agent 对话与本地日志\n(Cursor / Claude / Codex / dsh / Antigravity)"] -->|"MCP / Hook / 严格只读扫描"| POL["密钥与屏蔽词拦截\n+ 5 元组幂等去重"]
     POL --> INBOX["收件箱 Staging Inbox (SQLite)"]
-    INBOX -->|"WebUI / 整理者 Agent / 可选 LLM 自动整理"| DISTILL["原子记忆 + 双语 search_terms\n+ 1-hop 类型关系边 + 版本链"]
-    DISTILL --> DB[("单文件 SQLite WAL + FTS5\n+ 召回审计表 + 可选向量缓存")]
+    INBOX -->|"WebUI / 整理者 Agent / 可选 LLM 自动整理"| DISTILL["原子记忆 + 双语 search_terms\n+ 1-hop 关系边 + CAS 版本链"]
+    DISTILL --> LIFE["生命周期治理\n双时态 as_of · 温和衰减 · 软抑制 · 防复活墓碑"]
+    LIFE --> DB[("单文件 SQLite WAL + FTS5\n+ 召回审计表 + 可选向量缓存")]
   end
 
-  subgraph Recall["2. 多档自适应召回与审计链路 (v1.1)"]
-    Q["新会话查询\n(16 工具 MCP / Hook / 宿主召回)"] --> ABST{"是否为纯寒暄?"}
+  subgraph Recall["2. 结构化召回、可选语义补盲与审计链路"]
+    Q["新会话查询\n(Hook / 16 工具渐进披露 MCP / 宿主召回)"] --> ABST{"是否为纯寒暄?"}
     ABST -->|"是"| EMPTY["静音返回空 (0 噪声)"]
-    ABST -->|"否"| NORM["NFKC + 中文 2-gram + 标识符通道\n+ 双时态 as_of 有效期窗口"]
-    NORM --> T0["Tier 0 核心召回\nBM25 + 3x 双语词 + 子句 MaxSim\n+ 双 Scope + 衰减/访问强化"]
-    NORM --> T1{"已开启 Tier 1A/1B\n向量检索?"}
-    T1 -->|"是 (LRU 缓存 + 750ms 竞速)"| VEC["余弦向量检索"]
-    T1 -->|"否 / 超时自动降级"| RRF["RRF 融合 -> MMR 多样性重排\n+ 1-hop 关系扩展"]
+    ABST -->|"否"| NORM["NFKC + 中文 2-gram + 标识符通道\n+ 双时态 as_of 有效期过滤"]
+    NORM --> T0["Tier 0 默认主力 (0 MB 显存)\nBM25 + 3x 双语词 + 子句 MaxSim\n+ 双 Scope + 衰减/访问强化"]
+    NORM --> T1{"开启可选 Tier 1A/1B\n语义补盲外挂?"}
+    T1 -->|"是 (LRU 缓存 + 750ms 竞速)"| VEC["余弦语义补盲\n(救回零词面重叠提问)"]
+    T1 -->|"否 / 超时无感回退"| RRF["RRF 融合 -> MMR 多样性重排\n+ 1-hop 关系扩展"]
     T0 --> RRF
     VEC --> RRF
-    RRF --> GUARD["合并 Pinned 保障位 · 剔除抑制/遗忘\n写入 recall_traces 审计表"]
-    GUARD --> OUT["注入可溯源精简上下文\n(trace_id + #id vN @machine/client)"]
+    RRF --> GUARD["合并 Pinned 红线保障位 · 阻断抑制/墓碑\n写入 recall_traces 审计表"]
+    GUARD --> OUT["注入可审计自定义预算上下文\n(trace_id + #id vN @machine/client)"]
   end
 
   DB -.-> T0
@@ -89,6 +99,7 @@ flowchart TD
 | **整仓十万行源码 / 几百页原始 PDF 全文 RAG** | 专用代码索引 / 文档 RAG 引擎 | 本库面向高信噪比原子记忆与决策，不替代整仓源码搜索引擎。 |
 | **百万级实体企业级时序知识图谱** | 独立数据库/图库架构（**Zep / Graphiti**、**Hindsight**、**Mem0** 集群版） | 为守住单文件零运维定位，刻意不引入 Neo4j / Postgres / Docker。 |
 | **自带 Agent 运行时的自治记忆 OS** | 强绑定运行时框架（**Letta / MemGPT**） | 本库定位为工具无关的外部记忆中枢（MCP + Hook），不接管你的 Agent 主循环。 |
+| **单工具内置 Markdown 记忆** | 各工具原生规则文件（**Claude Code `MEMORY.md`**、**Codex `AGENTS.md`**） | 二者互补而非互斥：仓库静态规范继续放 `CLAUDE.md`/`AGENTS.md`，用 SynapseVault 跨工具打通动态长期记忆并突破单文件长度上限。 |
 | **以 Obsidian 手写编辑为主的知识库** | 文件优先 Markdown 方案（**Basic Memory**、**ByteRover**） | 本库以 SQLite 为唯一事务真相源；需要人工通读或 Git diff 时，使用内置 `synapsevault export-md` 一键导出只读 Markdown 镜像即可。 |
 | **公网多设备云同步** | 云端托管记忆 API（**Supermemory**、**Mem0 Cloud**） | Track 1 严格仅绑定 `127.0.0.1` 回环地址；未来多端同步通过已预留的 `SyncTransport` 协议槽在 Track 2 扩展。 |
 
