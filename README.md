@@ -95,7 +95,7 @@ No single memory architecture wins every workload. SynapseVault is intentionally
 | **Million-Entity Enterprise Temporal Knowledge Graph** | Server-backed graph/DB systems (**Zep / Graphiti**, **Hindsight**, **Mem0** cloud/Postgres/Neo4j) | SynapseVault deliberately avoids Neo4j/Postgres/Docker to stay single-file local and zero-ops. |
 | **Autonomous Stateful Agent OS Runtime** | Self-editing runtime frameworks (**Letta / MemGPT**) | SynapseVault is a tool-agnostic external vault (MCP + Hook), not a replacement Agent runtime. |
 | **Obsidian-First Manual Note Editing** | File-first Markdown vaults (**Basic Memory**, **ByteRover**) | SQLite is SynapseVault's transactional source of truth; use `synapsevault export-md` whenever you want a clean, read-only, Git-diffable Markdown mirror. |
-| **Multi-Device Public Cloud Sync** | Hosted memory APIs (**Supermemory**, **Mem0 Cloud**) | Track 1 binds strictly to `127.0.0.1` loopback for privacy; multi-vault/remote sync lives in future Track 2 via the `SyncTransport` contract. |
+| **Multi-Device Public Cloud Sync** | Hosted memory APIs (**Supermemory**, **Mem0 Cloud**) | Track 1 binds strictly to `127.0.0.1` loopback for privacy; cross-device self-hosted sync is available in [Track 2 (`llm-memory-hub Pro`)](#free-local-track-1-vs-self-hosted-hub-pro-track-2) via the `SyncTransport` contract. |
 
 ---
 
@@ -241,6 +241,28 @@ python -m eval.benchmark_v2
 # Structured ablation benchmark (Top-10 vs Top-3 No-MMR vs SynapseVault v1.1 MMR + Guardrail + Trace)
 python -m eval.benchmark_ablation
 ```
+
+---
+
+## Free Local (Track 1) vs. Self-Hosted Hub Pro (Track 2)
+
+`SynapseVault` (this repository) is **100% free, MIT-licensed, and fully functional** for single-machine multi-agent memory on `127.0.0.1` (`~17–25 MB` RAM, zero third-party dependencies, 16-tool progressive MCP, customizable recall budgets, MMR diversity, and recall traces).
+
+If you work across **multiple machines** (e.g., Windows/Mac workstation + Linux VPS nodes) or want a **private team memory hub** without running Postgres/Qdrant/Docker stacks — or risking SQLite corruption on Google Drive/Dropbox — there is an optional commercial self-hosted Pro Kit (`llm-memory-hub Pro`, one-time license, no recurring subscription):
+
+| Capability | SynapseVault Local (Free · MIT) | `llm-memory-hub` Pro ($49 one-time · Self-Hosted) |
+| :--- | :---: | :---: |
+| Single-machine loopback daemon (`127.0.0.1`, ~21–32 MB bare-metal RAM) | Schema v3 (Included) | **Schema v4 (FTS5 + Profiles)** |
+| Tier 0 BM25 + MaxSim + MMR + pinned guardrails + custom Token budgets | Included | Included |
+| 16-tool Progressive MCP stdio + 4-tier Scoped Tokens + Recall Traces + `export-md` | Included | Included |
+| Authoritative Hub sync (`/v1/sync/delta`, batch capture, hot encrypted backup export) | — | **Included** |
+| Streamable HTTP `/mcp` (16 tools) + per-token rate limiting + server `machine` stamping | — | **Included** |
+| PC `edge-sync` mirror (`< 15 ms` offline reads + `SIGKILL`-safe Outbox + tombstone purge + synced budgets) | — | **Included** |
+| Built-in standalone Mode B scheduled LLM curator (`curator-run`) + Mode A draft fallback | — | **Included** |
+| Tailscale zero-domain HTTPS, 2-minute Docker + Caddy stack, 4-client `setup` / `doctor` / `archive` / `import-md` CLI | — | **Included** |
+
+- **Self-Hosted Pro Kit ($49 one-time license)**: https://krittof.gumroad.com/l/llm-memory-hub-pro
+- **Custom team deployment**: Details and inquiry options are listed on the Pro Kit page.
 
 ---
 
