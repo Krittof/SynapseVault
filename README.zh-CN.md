@@ -153,6 +153,35 @@ python -m llm_memory.clients.cli token bootstrap
 
 ---
 
+## 自定义记忆注入预算（按需平衡 Token 消耗与召回深度）
+
+SynapseVault **并非固定只注入 3 条**。你可以随时按全局或按单个 Agent 客户端动态调节注入量，**改完即刻生效，无需重启或修改客户端 Hook 配置**：
+
+| 档位预设 | 注入条数 (`limit`) | 红线保障位 | 字符上限 (`max_chars`) | MMR `λ` | 适用场景 |
+| --- | :---: | :---: | :---: | :---: | --- |
+| **`lean`（省流档）** | `3` 条 | `1` 条 | `900` 字 | `0.65` | 极致省 Token（约 60~80 tokens/轮） |
+| **`balanced`（均衡默认）** | `4` 条 | `1` 条 | `1400` 字 | `0.72` | 日常多 Agent 协同主力（约 100~130 tokens/轮） |
+| **`deep`（深度召回）** | `8` 条 | `2` 条 | `3200` 字 | `0.78` | 复杂跨模块重构、需要更全面上下文 |
+| **`custom`（完全自定义）** | `1~15` 条 | `0~5` 条 | `240~8000` 字 | `0.05~1.0` | 按任务或客户端精细自定义 |
+
+```bash
+# 1. 全局切到省流档（3 条 / 900 字）或深度档（8 条 / 3200 字）
+python -m llm_memory.clients.cli budget set --preset lean
+python -m llm_memory.clients.cli budget set --preset deep
+
+# 2. 按客户端分别配预算（Cursor 省流 3 条，Claude Code 深度 10 条）
+python -m llm_memory.clients.cli budget set --client cursor --preset lean
+python -m llm_memory.clients.cli budget set --client claude-code --limit 10 --guaranteed 2 --max-chars 4000
+
+# 3. 查看当前全局与分客户端预算配置
+python -m llm_memory.clients.cli budget show
+```
+
+- **WebUI 实时切换**：打开 **`http://127.0.0.1:8775/` → 设置页 → 自定义记忆注入预算**，可一键切 3 档、手动填参数查看预计 Token 消耗，或单独增删某个客户端的专属覆盖。
+- **优先级规则**：`单次请求显式传参` > `单客户端专属覆盖` > `全局默认预算`（`dsh` 原生宿主桥为兼容冻结的 Node 适配器，条数在 `1~5` 条内可调）。
+
+---
+
 ## 让 AI Agent 一键自动部署与挂载的提示词
 
 不想自己手动敲命令和改配置文件？直接把下面这段提示词复制发给你的 **Cursor / Claude Code / Codex / Antigravity / DeepSeek Harness (`dsh`)**，让它帮你完成部署、验证和挂载：

@@ -158,6 +158,35 @@ python -m llm_memory.clients.cli token bootstrap
 
 ---
 
+## Customizing Recall Injection Budget (Token Spend vs Recall Depth)
+
+SynapseVault does **not** hardcode a fixed 3-item injection. You can tune injection volume globally or per Agent client at any time (takes effect immediately across hooks without restarting clients):
+
+| Preset | Items (`limit`) | Pinned Guardrails | Max Chars | MMR `λ` | Typical Use |
+| --- | :---: | :---: | :---: | :---: | --- |
+| **`lean`** | `3` | `1` | `900` | `0.65` | Ultra-low token spend (~60–80 tokens/turn) |
+| **`balanced`** *(default)* | `4` | `1` | `1400` | `0.72` | Everyday multi-Agent coding (~100–130 tokens/turn) |
+| **`deep`** | `8` | `2` | `3200` | `0.78` | Complex multi-module refactors & deep context |
+| **`custom`** | `1–15` | `0–5` | `240–8000` | `0.05–1.0` | Fine-grained per-turn or per-client tuning |
+
+```bash
+# 1. Switch global preset (lean = 3 items / 900 chars, deep = 8 items / 3200 chars)
+python -m llm_memory.clients.cli budget set --preset lean
+python -m llm_memory.clients.cli budget set --preset deep
+
+# 2. Set different budgets per Agent client (e.g. lean for Cursor, 10-item deep for Claude Code)
+python -m llm_memory.clients.cli budget set --client cursor --preset lean
+python -m llm_memory.clients.cli budget set --client claude-code --limit 10 --guaranteed 2 --max-chars 4000
+
+# 3. Inspect current global & per-client budgets
+python -m llm_memory.clients.cli budget show
+```
+
+- **WebUI Live Switch**: Open **`http://127.0.0.1:8775/` → Settings → Custom Recall Injection Budget** to switch presets, adjust sliders with real-time token estimates, or add/remove per-client overrides.
+- **Precedence**: `Per-request explicit flags` > `Per-client override` > `Global policy` (for the frozen `dsh` Node adapter, item count scales cleanly within `1–5` to preserve adapter compatibility).
+
+---
+
 ## One-Click Agent Deploy & Mount Prompt
 
 Copy and paste the prompt below directly into **Cursor**, **Claude Code**, **Codex**, **Antigravity**, or **DeepSeek Harness (`dsh`)** to let your AI assistant deploy, verify, and mount SynapseVault automatically:
