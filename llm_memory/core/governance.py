@@ -9,6 +9,13 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
+from .budget import (
+    RECALL_BUDGET_PRESETS,
+    default_recall_budget,
+    merge_recall_budget,
+    normalize_recall_budget,
+    resolve_recall_budget,
+)
 from .db import utc_now
 from .policy import check_blocked_terms, check_secret_safety
 from .store import MemoryStore, validate_label
@@ -30,6 +37,7 @@ def default_governance_policy() -> dict[str, Any]:
         "default_machine_included": True,
         "clients": {},   # source_client -> {"included": bool, "auto_consolidate": bool, "note": str}
         "machines": {},  # machine -> {"included": bool, "auto_consolidate": bool, "note": str}
+        "recall_budget": default_recall_budget(),
     }
 
 
@@ -64,6 +72,7 @@ def normalize_governance_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
         base["default_machine_included"] = raw["default_machine_included"]
     base["clients"] = _clean_source_rules(raw.get("clients"), "source_client")
     base["machines"] = _clean_source_rules(raw.get("machines"), "machine")
+    base["recall_budget"] = normalize_recall_budget(raw.get("recall_budget"))
     return base
 
 
@@ -99,13 +108,20 @@ def save_governance(store: MemoryStore, updates: dict[str, Any], *, replace: boo
                         existing.update(rule)
                         bmap[name] = existing
                 merged[bucket] = bmap
-    normalized = normalize_governance_policy(merged)
+    if "recall_budget" in updates and isinstance(updates["recall_budget"], dict):
+        if replace:
+            merged["recall_budget"] = normalize_recall_budget(updates["recall_budget"])
+        else:
+            merged["recall_budget"] = merge_recall_budget(current.get("recall_budget") or {}, updates["recall_budget"])
+    normalized = normalize_recall_budget(merged["recall_budget"])
+    merged["recall_budget"] = normalized
+    normalized_pol = normalize_governance_policy(merged)
     store.set_meta_value(
         GOVERNANCE_META_KEY,
-        json.dumps(normalized, ensure_ascii=False, separators=(",", ":")),
+        json.dumps(normalized_pol, ensure_ascii=False, separators=(",", ":")),
         bump_revision=True,
     )
-    return normalized
+    return normalized_pol
 
 
 def is_machine_included(policy: dict[str, Any], machine: str | None) -> bool:

@@ -314,6 +314,96 @@ class TestV11ModularUpgrades(unittest.TestCase):
         self.assertEqual(report["baselines"]["synapsevault_v1_1_mmr_guardrail_trace"]["guardrail_adherence_pct"], 100.0)
         self.assertEqual(report["baselines"]["synapsevault_v1_1_mmr_guardrail_trace"]["multi_fact_coverage_pct"], 100.0)
 
+    def test_custom_recall_budget_presets_client_overrides_and_raised_cap(self) -> None:
+        # Seed 10 distinct memories in project:budget so we can verify >5 item deep injection!
+        for idx in range(1, 11):
+            self.store.add_memory(
+                f"Architecture rule #{idx}: module_{idx} uses port {9000 + idx} with strict budget policy.",
+                scope="project:budget",
+                topic=f"mod_{idx}",
+                search_terms=["architecture rule", "strict budget policy", f"module_{idx}"],
+                pinned=(idx in (1, 2)),
+            )
+
+        tm = TokenManager(self.store)
+        admin_tok = tm.issue_token(role="admin", client_name="admin-cli")["token"]
+        cursor_tok = tm.issue_token(role="contributor", client_name="cursor", allowed_scopes=["*"])["token"]
+        claude_tok = tm.issue_token(role="contributor", client_name="claude-code", allowed_scopes=["*"])["token"]
+
+        srv = MemoryDaemonServer(("127.0.0.1", 0), self.store)
+        origin = f"http://127.0.0.1:{srv.server_address[1]}"
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        t.start()
+        try:
+            # 1. Default global budget is balanced (limit=4)
+            st, cur_cfg = _http_json(origin, "GET", "/v1/config/recall-budget", token=admin_tok)
+            self.assertEqual(st, 200)
+            self.assertEqual(cur_cfg["data"]["recall_budget"]["preset"], "balanced")
+            self.assertEqual(cur_cfg["data"]["recall_budget"]["limit"], 4)
+
+            # 2. Switch global budget to deep (limit=8, 2 pinned, 3200 chars) + give cursor lean override (limit=3)
+            st, upd = _http_json(
+                origin, "PUT", "/v1/config/recall-budget", token=admin_tok,
+                body={
+                    "preset": "deep",
+                    "client_overrides": {"cursor": {"preset": "lean"}},
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(upd["data"]["recall_budget"]["limit"], 8)
+            self.assertEqual(upd["data"]["recall_budget"]["client_overrides"]["cursor"]["limit"], 3)
+
+            # 3. claude-code inherits global deep preset (8 items > old 5-item cap!)
+            st, pkt_claude = _http_json(
+                origin, "POST", "/v1/recall-packet", token=claude_tok,
+                body={"query": "architecture rule strict budget policy", "scope": "project:budget"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(pkt_claude["data"]["budget"]["preset"], "deep")
+            self.assertEqual(len(pkt_claude["data"]["items"]), 8)
+            self.assertEqual(len(pkt_claude["data"]["guaranteed_items"]), 2)
+
+            # 4. cursor gets its per-client lean override (3 items)
+            st, pkt_cursor = _http_json(
+                origin, "POST", "/v1/recall-packet", token=cursor_tok,
+                body={"query": "architecture rule strict budget policy", "scope": "project:budget"},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(pkt_cursor["data"]["budget"]["preset"], "lean")
+            self.assertEqual(len(pkt_cursor["data"]["items"]), 3)
+
+            # 5. Explicit request override beats both client override and global preset (custom 10 items)
+            st, pkt_explicit = _http_json(
+                origin, "POST", "/v1/recall-packet", token=cursor_tok,
+                body={"query": "architecture rule strict budget policy", "scope": "project:budget", "limit": 10, "max_chars": 4000},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(len(pkt_explicit["data"]["items"]), 10)
+
+            # 6. Live CLI hook-inject without --limit automatically inherits server budget (8 items for claude-code)
+            env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "LLM_MEMORY_TOKEN": claude_tok}
+            proc = subprocess.run(
+                [sys.executable, "-m", "llm_memory.clients.cli", "hook-inject", "--origin", origin, "--format", "text"],
+                input=json.dumps({"prompt": "architecture rule strict budget policy", "cwd": "/work/budget"}),
+                capture_output=True, text=True, encoding="utf-8", env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            injected_bullets = [ln for ln in proc.stdout.splitlines() if ln.startswith("- [")]
+            self.assertEqual(len(injected_bullets), 8)
+
+            # 7. Remove per-client override cleanly via null
+            st, cleared = _http_json(
+                origin, "PUT", "/v1/config/recall-budget", token=admin_tok,
+                body={"client_overrides": {"cursor": None}},
+            )
+            self.assertEqual(st, 200)
+            self.assertNotIn("cursor", cleared["data"]["recall_budget"]["client_overrides"])
+        finally:
+            srv.shutdown()
+            srv.shutdown_clean()
+            srv.server_close()
+            t.join(timeout=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

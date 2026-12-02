@@ -113,6 +113,20 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--scope", default=None)
     p_exp.add_argument("--include-suppressed", action="store_true")
 
+    p_bgt = sub.add_parser("budget", help="Show or customize global/per-client recall injection budget")
+    bgt_sub = p_bgt.add_subparsers(dest="bgt_cmd", required=True)
+    bgt_sub.add_parser("show", help="Show current recall injection budget and presets")
+    p_bgts = bgt_sub.add_parser("set", help="Update global or per-client recall injection budget")
+    p_bgts.add_argument("--preset", choices=["lean", "balanced", "deep", "custom"], default=None)
+    p_bgts.add_argument("--limit", type=int, default=None, help="Total injected memories per turn (1..15)")
+    p_bgts.add_argument("--guaranteed", type=int, default=None, help="Pinned guardrail slots (0..5)")
+    p_bgts.add_argument("--max-chars", type=int, default=None, help="Hard character budget (240..8000)")
+    p_bgts.add_argument("--mmr-lambda", type=float, default=None, help="MMR trade-off (0.05..1.0)")
+    p_bgts.add_argument("--no-mmr", action="store_true", help="Disable MMR diversity reranking")
+    p_bgts.add_argument("--enable-mmr", action="store_true", help="Re-enable MMR diversity reranking")
+    p_bgts.add_argument("--client", default=None, help="Apply as a per-client override (e.g. cursor, claude-code)")
+    p_bgts.add_argument("--clear-client", action="store_true", help="Remove the override for --client")
+
     p_cap = sub.add_parser("capture", help="Capture a raw note into Staging Inbox")
     p_cap.add_argument("content")
     p_cap.add_argument("--scope", default="personal")
@@ -159,9 +173,10 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_hk.add_argument("--format", choices=["text", "cursor-json"], default="text")
     p_hk.add_argument("--prompt", default=None)
     p_hk.add_argument("--cwd", default=None)
-    p_hk.add_argument("--limit", type=int, default=4)
-    p_hk.add_argument("--guaranteed", type=int, default=1, help="Guaranteed pinned guardrail slots (0..3)")
-    p_hk.add_argument("--max-chars", type=int, default=1200)
+    p_hk.add_argument("--limit", type=int, default=None, help="Override injected items (1..15; default uses server recall_budget)")
+    p_hk.add_argument("--guaranteed", type=int, default=None, help="Override pinned guardrail slots (0..5)")
+    p_hk.add_argument("--max-chars", type=int, default=None, help="Override character budget (240..8000)")
+    p_hk.add_argument("--mmr-lambda", type=float, default=None, help="Override MMR lambda (0.05..1.0)")
     p_hk.add_argument("--no-mmr", action="store_true")
     p_hk.add_argument("--timeout", type=float, default=0.7)
 
@@ -275,6 +290,34 @@ def _run_cli(argv: list[str] | None = None) -> int:
         out = MarkdownMirrorExporter().export(
             store, args.out, scopes=scopes_arg, include_suppressed=bool(args.include_suppressed)
         )
+    elif args.cmd == "budget":
+        from ..core.budget import RECALL_BUDGET_PRESETS
+        from ..core.governance import load_governance, save_governance
+
+        if args.bgt_cmd == "show":
+            out = {"recall_budget": load_governance(store).get("recall_budget"), "presets": RECALL_BUDGET_PRESETS}
+        else:
+            patch: dict[str, Any] = {}
+            if args.preset:
+                patch["preset"] = args.preset
+            if args.limit is not None:
+                patch["limit"] = args.limit
+            if args.guaranteed is not None:
+                patch["max_guaranteed"] = args.guaranteed
+            if args.max_chars is not None:
+                patch["max_chars"] = args.max_chars
+            if args.mmr_lambda is not None:
+                patch["mmr_lambda"] = args.mmr_lambda
+            if args.no_mmr:
+                patch["mmr"] = False
+            elif args.enable_mmr:
+                patch["mmr"] = True
+            if args.client:
+                payload = {"recall_budget": {"client_overrides": {args.client: None if args.clear_client else patch}}}
+            else:
+                payload = {"recall_budget": patch}
+            updated = save_governance(store, payload, replace=False)
+            out = {"recall_budget": updated.get("recall_budget")}
     elif args.cmd == "capture":
         from ..core.governance import active_blocked_terms
         from ..core.inbox import InboxService
@@ -363,21 +406,24 @@ def _run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
 
         scope = slugify_workspace(cwd) if cwd else "personal"
         cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
-        res = cli.request(
-            "POST",
-            "/v1/recall-packet",
-            {
-                "query": query,
-                "scope": scope,
-                "include_personal": True,
-                "limit": max(1, min(int(args.limit), 8)),
-                "max_chars": max(240, min(int(getattr(args, "max_chars", 1200)), 4000)),
-                "include_pinned": True,
-                "max_guaranteed": max(0, min(int(getattr(args, "guaranteed", 1)), 3)),
-                "mmr": not bool(getattr(args, "no_mmr", False)),
-                "trace_channel": "hook_inject",
-            },
-        )
+        req_body: dict[str, Any] = {
+            "query": query,
+            "scope": scope,
+            "include_personal": True,
+            "include_pinned": True,
+            "trace_channel": "hook_inject",
+        }
+        if args.limit is not None:
+            req_body["limit"] = max(1, min(int(args.limit), 15))
+        if args.guaranteed is not None:
+            req_body["max_guaranteed"] = max(0, min(int(args.guaranteed), 5))
+        if args.max_chars is not None:
+            req_body["max_chars"] = max(240, min(int(args.max_chars), 8000))
+        if getattr(args, "mmr_lambda", None) is not None:
+            req_body["mmr_lambda"] = max(0.05, min(float(args.mmr_lambda), 1.0))
+        if bool(getattr(args, "no_mmr", False)):
+            req_body["mmr"] = False
+        res = cli.request("POST", "/v1/recall-packet", req_body)
         hits = res.get("items") or []
         if not hits:
             return _empty()

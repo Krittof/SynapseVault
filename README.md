@@ -132,6 +132,7 @@ Tested on compound queries containing 3× near-duplicate paraphrases + distinct 
   - **Mode A (Automatic Per-Turn Injection)**: Native host bridge for `dsh`; fail-closed `hook-inject` CLI for Claude Code (`UserPromptSubmit`), Cursor (`beforeSubmitPrompt`), and generic hooks — now emitting `trace_id`, guaranteed `[PINNED #id vN ...]` guardrails, and `[#id vN @machine/client]` provenance.
   - **Mode B (Standard MCP Tools — 16 Tools)**: Zero-dependency MCP stdio server covering standard CRUD/search/curation/relations/vectors plus **3-Layer Progressive Disclosure** (`memory_index`, `memory_timeline`, `memory_get`) and **`memory_traces`** audit inspection.
   - **Mode A + B Together**: Automatic per-turn recall + full MCP read/write/progressive-disclosure/audit tools.
+- **Customizable Recall Injection Budget (`lean` / `balanced` / `deep` / `custom`)**: Tune injection depth vs token spend (`1–15` items, `0–5` pinned guardrail slots, `240–8000` chars, MMR `λ`) globally or per Agent client right from the WebUI Settings panel, HTTP `/v1/config/recall-budget`, or CLI (`synapsevault budget set --preset deep --client claude-code`) — takes effect immediately across hooks with zero client restarts.
 - **Strictly Read-Only Multi-Agent Session Scanner**: Auto-discovers local logs from Antigravity, Codex, DeepSeek Harness (`.jsonl.zstd` & `projcache`), Cursor (`agent-transcripts/*.jsonl` & read-only `state.vscdb`), Claude Code, plus persistent custom scan folders (`.jsonl`, `.json`, `.md`, `.txt`).
 - **Auditable Governance & Markdown Mirror**: Full `memory_revisions` version history, anti-resurrection tombstones, 4-tier RBAC `scoped_tokens`, persisted `recall_traces` (`synapsevault traces`), `pin` guardrails (`synapsevault pin <id>`), and deterministic read-only Markdown export (`synapsevault export-md --out ./mirror`).
 - **Opt-In Full-Auto Loop**: Background incremental read-only watcher + OpenAI-compatible Cloud/Local LLM Auto-Curator (disabled by default for zero idle overhead).
@@ -193,16 +194,16 @@ Help me deploy and mount SynapseVault (https://github.com/Krittof/SynapseVault) 
 
 | OS | Daemon & Core | Credential Protection | Auto-Start Script | Verified |
 | --- | --- | --- | --- | --- |
-| **Windows 10 / 11** | Python 3.11+ stdlib, `msvcrt` lock | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask` (`conhost --headless`) | Full 43-test suite PASS |
-| **Linux (Ubuntu / Debian / Arch)** | Python 3.11+ stdlib, `fcntl` lock | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | Full 43-test suite PASS (GitHub CI & WSL2) |
-| **macOS (Apple Silicon / Intel)** | Python 3.11+ stdlib, `fcntl` lock, `resource` RSS | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | Full 43-test suite PASS (GitHub CI) |
+| **Windows 10 / 11** | Python 3.11+ stdlib, `msvcrt` lock | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask` (`conhost --headless`) | Full 44-test suite PASS |
+| **Linux (Ubuntu / Debian / Arch)** | Python 3.11+ stdlib, `fcntl` lock | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | Full 44-test suite PASS (GitHub CI & WSL2) |
+| **macOS (Apple Silicon / Intel)** | Python 3.11+ stdlib, `fcntl` lock, `resource` RSS | `0600` atomic file permissions | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | Full 44-test suite PASS (GitHub CI) |
 
 ---
 
 ## Verification & Benchmarks
 
 ```bash
-# Full 43-test suite (architecture guards, RBAC, MCP 16 tools, hooks, MMR, traces, bi-temporal, export)
+# Full 44-test suite (architecture guards, RBAC, MCP 16 tools, hooks, MMR, recall_budget, traces, export)
 python -m unittest discover -s tests/v2 -v
 
 # Bilingual Tier 0 Recall@5 benchmark

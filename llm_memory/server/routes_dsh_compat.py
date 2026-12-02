@@ -256,12 +256,20 @@ class DshCompatBridge:
 
         if not persona_only:
             try:
+                from ..core.budget import resolve_recall_budget
+
+                sess_client = str(sess.get("source_client") or "dsh") if sess else "dsh"
+                eff_budget = resolve_recall_budget(gov, source_client=sess_client)
+                # Respect frozen dsh Node adapter HARD_MAX_ITEMS = 5 while allowing user to tune 1..5 + MMR
+                dsh_limit = max(1, min(int(eff_budget["limit"]), 5))
                 search_res = self.retriever.search(
                     text,
                     scope=query_scope,
                     include_personal=True,
                     allowed_scopes=allowed_scopes,
-                    limit=5,
+                    limit=dsh_limit,
+                    mmr=bool(eff_budget["mmr"]),
+                    mmr_lambda=float(eff_budget["mmr_lambda"]),
                     skip_small_talk=True,
                     respect_pause=True,
                     deadline_ms=min(self.retriever.deadline_ms, HOST_RECALL_DEADLINE_MS),
@@ -269,7 +277,7 @@ class DshCompatBridge:
                 if search_res.get("degraded"):
                     search_reason = str(search_res.get("reason") or "degraded")
                 for item in search_res.get("results", []):
-                    if len(candidates) >= 5:
+                    if len(candidates) >= dsh_limit:
                         break
                     if item.get("status") != "active" or item.get("suppressed"):
                         continue

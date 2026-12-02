@@ -117,6 +117,22 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         s.dsh.retire_pending()
         return 200, {"ok": True, "data": {"policy": updated, "sources": store.list_known_sources()}}
 
+    if path == "/v1/config/recall-budget" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.budget import RECALL_BUDGET_PRESETS
+
+        pol = load_governance(store)
+        return 200, {"ok": True, "data": {"recall_budget": pol.get("recall_budget"), "presets": RECALL_BUDGET_PRESETS}}
+
+    if path == "/v1/config/recall-budget" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "governance_manage")
+        from ..core.budget import RECALL_BUDGET_PRESETS
+
+        body = ctx.read_json()
+        updated = save_governance(store, {"recall_budget": body}, replace=False)
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": {"recall_budget": updated.get("recall_budget"), "presets": RECALL_BUDGET_PRESETS}}
+
     if path == "/v1/pause" and method == "POST":
         tokens.authorize(tok, "pause_manage")
         body = ctx.read_json()

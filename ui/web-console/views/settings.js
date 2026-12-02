@@ -7,6 +7,113 @@ import { el, friendlyError, helpIcon, showToast, state, t } from '../lib/api.js'
 export async function renderSettingsView(root, { refreshStatus }) {
   const zh = state.lang === 'zh';
 
+  // 0. Custom Recall Injection Budget (Presets + Global + Per-Client Overrides)
+  const rCard = el('div', { className: 'card' });
+  const rStatus = el('p', { className: 'muted', style: 'margin:4px 0 10px;' });
+  const rLimitIn = el('input', { type: 'number', min: '1', max: '15', value: '4', style: 'width:80px;' });
+  const rGuarIn = el('input', { type: 'number', min: '0', max: '5', value: '1', style: 'width:80px;' });
+  const rCharsIn = el('input', { type: 'number', min: '240', max: '8000', step: '100', value: '1400', style: 'width:100px;' });
+  const rLamIn = el('input', { type: 'number', min: '0.05', max: '1.0', step: '0.05', value: '0.72', style: 'width:84px;' });
+  const rMmrChk = el('input', { type: 'checkbox', checked: true });
+  const rClientIn = el('input', { type: 'text', placeholder: zh ? '留空=全局默认，或填 cursor / claude-code' : 'Blank = global, or e.g. cursor / claude-code', style: 'min-width:250px;' });
+  const rOverridesBox = el('div', { style: 'margin-top:8px;' });
+
+  const updateBudgetPreview = () => {
+    const lim = Math.max(1, Math.min(15, Number(rLimitIn.value) || 4));
+    const chs = Math.max(240, Math.min(8000, Number(rCharsIn.value) || 1400));
+    const estTokLo = Math.round(lim * 22);
+    const estTokHi = Math.min(Math.round(chs / 2.6), lim * 55);
+    rStatus.textContent = zh
+      ? `当前配置：每轮最多注入 ${lim} 条（含 ${rGuarIn.value} 条红线保障位），字符上限 ${chs}，预计消耗约 ${estTokLo}~${Math.max(estTokLo, estTokHi)} tokens/轮（即时生效，无需重启客户端）。`
+      : `Current budget: up to ${lim} memories/turn (${rGuarIn.value} pinned guardrail), max ${chs} chars (~${estTokLo}-${Math.max(estTokLo, estTokHi)} tokens/turn; takes effect immediately).`;
+  };
+  [rLimitIn, rGuarIn, rCharsIn, rLamIn].forEach((inp) => inp.addEventListener('input', updateBudgetPreview));
+
+  const applyPreset = (vals) => {
+    rLimitIn.value = String(vals.limit);
+    rGuarIn.value = String(vals.max_guaranteed);
+    rCharsIn.value = String(vals.max_chars);
+    rLamIn.value = String(vals.mmr_lambda);
+    rMmrChk.checked = Boolean(vals.mmr);
+    updateBudgetPreview();
+  };
+
+  let cachedPresets = {
+    lean: { limit: 3, max_guaranteed: 1, max_chars: 900, mmr: true, mmr_lambda: 0.65 },
+    balanced: { limit: 4, max_guaranteed: 1, max_chars: 1400, mmr: true, mmr_lambda: 0.72 },
+    deep: { limit: 8, max_guaranteed: 2, max_chars: 3200, mmr: true, mmr_lambda: 0.78 },
+  };
+
+  const loadBudget = async () => {
+    try {
+      const res = await state.api.request('GET', '/v1/config/recall-budget');
+      if (res.presets) cachedPresets = res.presets;
+      const b = res.recall_budget || cachedPresets.balanced;
+      applyPreset(b);
+      rOverridesBox.innerHTML = '';
+      const ovEntries = Object.entries(b.client_overrides || {});
+      if (ovEntries.length) {
+        rOverridesBox.appendChild(el('div', { className: 'muted', text: zh ? '已生效的单客户端专属预算：' : 'Active per-client overrides:', style: 'margin-bottom:4px;' }));
+        for (const [cname, ccfg] of ovEntries) {
+          rOverridesBox.appendChild(el('div', { className: 'row-between', style: 'padding:4px 0;border-bottom:1px solid var(--border);' }, [
+            el('span', { text: `${cname}: ${ccfg.preset} · limit=${ccfg.limit}, pinned=${ccfg.max_guaranteed}, max_chars=${ccfg.max_chars}, mmr=${ccfg.mmr ? ccfg.mmr_lambda : 'off'}` }),
+            el('button', {
+              className: 'btn btn-sm btn-danger',
+              text: zh ? '移除覆盖' : 'Remove',
+              onClick: async () => {
+                await state.api.request('PUT', '/v1/config/recall-budget', { client_overrides: { [cname]: null } });
+                showToast(zh ? `已移除 ${cname} 的专属预算` : `Removed override for ${cname}`);
+                await loadBudget();
+              },
+            }),
+          ]));
+        }
+      }
+    } catch (e) { rStatus.textContent = friendlyError(e); }
+  };
+
+  rCard.append(
+    el('h3', { text: zh ? '自定义记忆注入预算（按需平衡 Token 消耗与召回深度）' : 'Custom Recall Injection Budget (Token vs Depth)' }),
+    rStatus,
+    el('div', { className: 'row', style: 'margin-bottom:10px;flex-wrap:wrap;gap:8px;' }, [
+      el('button', { className: 'btn btn-sm', text: zh ? '省流档 (3条 / 900字)' : 'Lean (3 / 900ch)', onClick: () => applyPreset(cachedPresets.lean) }),
+      el('button', { className: 'btn btn-sm', text: zh ? '均衡默认 (4条 / 1400字)' : 'Balanced (4 / 1400ch)', onClick: () => applyPreset(cachedPresets.balanced) }),
+      el('button', { className: 'btn btn-sm', text: zh ? '深度召回 (8条 / 3200字)' : 'Deep (8 / 3200ch)', onClick: () => applyPreset(cachedPresets.deep) }),
+    ]),
+    el('div', { className: 'row', style: 'flex-wrap:wrap;gap:12px;margin-bottom:10px;' }, [
+      el('label', { className: 'field' }, [zh ? '注入条数 (1~15)' : 'Items (1-15)', rLimitIn]),
+      el('label', { className: 'field' }, [zh ? '红线保障位 (0~5)' : 'Pinned Slots (0-5)', rGuarIn]),
+      el('label', { className: 'field' }, [zh ? '字符上限 (240~8000)' : 'Max Chars (240-8000)', rCharsIn]),
+      el('label', { className: 'field' }, [zh ? 'MMR λ (0.05~1.0)' : 'MMR Lambda', rLamIn]),
+      el('label', { className: 'row', style: 'cursor:pointer;margin-top:18px;' }, [rMmrChk, zh ? '开启 MMR 去冗余' : 'Enable MMR']),
+    ]),
+    el('div', { className: 'row', style: 'flex-wrap:wrap;gap:10px;' }, [
+      rClientIn,
+      el('button', {
+        className: 'btn btn-primary',
+        text: zh ? '保存注入预算' : 'Save Recall Budget',
+        onClick: async () => {
+          try {
+            const cfg = {
+              limit: Number(rLimitIn.value) || 4,
+              max_guaranteed: Number(rGuarIn.value) || 0,
+              max_chars: Number(rCharsIn.value) || 1400,
+              mmr: rMmrChk.checked,
+              mmr_lambda: Number(rLamIn.value) || 0.72,
+            };
+            const cname = rClientIn.value.trim();
+            const payload = cname ? { client_overrides: { [cname]: cfg } } : cfg;
+            await state.api.request('PUT', '/v1/config/recall-budget', payload);
+            rClientIn.value = '';
+            showToast(zh ? (cname ? `已为 ${cname} 保存专属注入预算` : '全局记忆注入预算已保存并即时生效') : 'Recall budget saved');
+            await loadBudget();
+          } catch (e) { showToast(friendlyError(e)); }
+        },
+      }),
+    ]),
+    rOverridesBox,
+  );
+
   // 1. 3-Tier Embedding Config (dynamically adapts by tier!)
   const eCard = el('div', { className: 'card' });
   const tierSel = el('select', {}, [
@@ -338,6 +445,6 @@ export async function renderSettingsView(root, { refreshStatus }) {
   };
   oCard.append(el('h3', {}, [t('settings.observerTitle'), helpIcon('personaObserver')]), oBody);
 
-  root.append(eCard, aCard, bCard, oCard);
-  await Promise.all([loadEmbed(), loadAutomation(), loadObserver()]);
+  root.append(rCard, eCard, aCard, bCard, oCard);
+  await Promise.all([loadBudget(), loadEmbed(), loadAutomation(), loadObserver()]);
 }

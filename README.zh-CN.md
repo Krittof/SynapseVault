@@ -127,6 +127,7 @@ flowchart TD
   - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 现已自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位与 `[#id vN @machine/client]` 溯源标签。
   - **方式 B（标准 MCP 工具 · 16 工具）**：纯标准库 MCP stdio 服务，除读写/整理/关联/向量工具外，新增 **3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）与 **`memory_traces`** 召回审计查询。
   - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具与渐进深挖能力。
+- **可自定义记忆注入预算（省流 / 均衡 / 深度 / 自定义）**：支持在 WebUI 设置页、HTTP `/v1/config/recall-budget` 或 CLI（`synapsevault budget set --preset deep --client claude-code`）动态调整注入条数（`1~15` 条）、红线保障位（`0~5` 条）、字符上限（`240~8000` 字）与 MMR `λ`，支持全局默认 + 单客户端独立覆盖，改完即时生效无需重启客户端。
 - **严格只读的跨平台历史会话扫描**：自动适配 Windows / macOS / Linux 标准路径与环境变量，按 Agent 归类（默认收起，支持勾选全部或单条挑选），支持 Antigravity、Codex、dsh（多帧 `.jsonl.zstd` + `projcache`）、Cursor（`agent-transcripts/*.jsonl` + 零锁只读 `state.vscdb`）、Claude Code 以及自定义扫描目录，绝不改动原软件文件。
 - **可审计治理与只读 Markdown 镜像**：完整 `memory_revisions` 版本链、防复活墓碑、4 级 RBAC `scoped_tokens`、持久化 `recall_traces`（`synapsevault traces`）、红线置顶（`synapsevault pin <id>`），以及一键导出 Git-diff 友好的只读 Markdown 目录树（`synapsevault export-md --out ./mirror`）。
 - **可选全自动闭环（默认关闭、零后台开销）**：开启后定期只读追踪已挂载 Agent 的新增对话进入收件箱，并调用任意 OpenAI 兼容 LLM API 自动提炼为高质量记忆与双语检索词。
@@ -188,9 +189,9 @@ python -m llm_memory.clients.cli token bootstrap
 
 | 操作系统 | 核心守护进程 | 凭据保护 | 开机自启脚本 | 实测状态 |
 | --- | --- | --- | --- | --- |
-| **Windows 10 / 11** | Python 3.11+ 标准库，`msvcrt` 锁 | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask`（无弹窗） | 全套 43 项测试通过 |
-| **Linux (Ubuntu / Debian 等)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | 全套 43 项测试通过（GitHub CI & WSL2） |
-| **macOS (Apple Silicon / Intel)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | 全套 43 项测试通过（GitHub CI） |
+| **Windows 10 / 11** | Python 3.11+ 标准库，`msvcrt` 锁 | Windows DPAPI (`.dpapi`) | `.\deploy\install.ps1 -Port 8775 -RegisterTask`（无弹窗） | 全套 44 项测试通过 |
+| **Linux (Ubuntu / Debian 等)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`systemd --user`) | 全套 44 项测试通过（GitHub CI & WSL2） |
+| **macOS (Apple Silicon / Intel)** | Python 3.11+ 标准库，`fcntl` 锁 | `0600` 原子写入权限 | `./deploy/install.sh --port 8775 --register-service` (`launchd`) | 全套 44 项测试通过（GitHub CI） |
 
 ---
 

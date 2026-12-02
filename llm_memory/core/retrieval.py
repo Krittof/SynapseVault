@@ -17,6 +17,7 @@ import time
 from typing import Any, Iterable
 
 from ..contracts import DiversityReranker, EmbeddingProvider, RecallTraceStore
+from .budget import MAX_BUDGET_CHARS, MAX_BUDGET_LIMIT, MIN_BUDGET_CHARS, resolve_recall_budget
 from .governance import (
     is_content_eligible_for_persona,
     is_record_included,
@@ -49,8 +50,8 @@ MIN_COSINE_DEFAULT = 0.42
 DEFAULT_DEADLINE_MS = 620.0
 DEFAULT_TOKEN_CACHE_SIZE = 2048
 DEFAULT_QUERY_VEC_CACHE_SIZE = 256
-MAX_PACKET_ITEMS = 5
-MAX_PACKET_CHARS = 1200
+MAX_PACKET_ITEMS = MAX_BUDGET_LIMIT
+MAX_PACKET_CHARS = 1400
 MAX_ITEM_CHARS = 360
 
 RECALL_NOTICE = (
@@ -447,9 +448,9 @@ class AdaptiveRetriever:
 
     def build_recall_packet(
         self, query: str, *, scope: str | None = "personal", include_personal: bool = True,
-        allowed_scopes: Iterable[str] | None = None, limit: int = MAX_PACKET_ITEMS,
-        max_chars: int = MAX_PACKET_CHARS, include_pinned: bool = True,
-        max_guaranteed: int = 1, mmr: bool = True, mmr_lambda: float = DEFAULT_MMR_LAMBDA,
+        allowed_scopes: Iterable[str] | None = None, limit: int | None = None,
+        max_chars: int | None = None, include_pinned: bool = True,
+        max_guaranteed: int | None = None, mmr: bool | None = None, mmr_lambda: float | None = None,
         as_of: float | None = None, record_trace: bool = False,
         trace_client: str | None = None, trace_machine: str | None = None,
         trace_channel: str = "recall_packet",
@@ -459,6 +460,13 @@ class AdaptiveRetriever:
             return {"paused": True, "global_revision": self.store.global_revision(), "trace_id": None, "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
         target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes)
         gov, persona_state = load_governance(self.store), load_persona(self.store)
+        budget = resolve_recall_budget(
+            gov, source_client=trace_client,
+            overrides={"limit": limit, "max_chars": max_chars, "max_guaranteed": max_guaranteed, "mmr": mmr, "mmr_lambda": mmr_lambda},
+        )
+        eff_limit = max(1, min(int(budget["limit"]), MAX_PACKET_ITEMS))
+        eff_chars = max(MIN_BUDGET_CHARS, min(int(budget["max_chars"]), MAX_BUDGET_CHARS))
+        eff_guaranteed, eff_mmr, eff_lambda = int(budget["max_guaranteed"]), bool(budget["mmr"]), float(budget["mmr_lambda"])
         eval_epoch = float(as_of) if as_of is not None else time.time()
 
         pinned_lines: list[str] = []
@@ -475,14 +483,12 @@ class AdaptiveRetriever:
                     pinned_lines.append(f"[#{row['id']} v{row['version']} {row['kind']}] {row['content'][:240]}")
             guaranteed = select_guaranteed_slots(
                 eligible_rows, project_scope=project_boost_scope,
-                max_guaranteed=max_guaranteed, include_persona_fallback=False,
+                max_guaranteed=eff_guaranteed, include_persona_fallback=False,
             )
 
-        eff_limit = max(1, min(int(limit), MAX_PACKET_ITEMS))
-        dyn_limit = max(1, eff_limit - len(guaranteed)) if guaranteed else eff_limit
         search_res = self.search(
             query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes,
-            limit=dyn_limit, skip_small_talk=True, mmr=mmr, mmr_lambda=mmr_lambda,
+            limit=eff_limit, skip_small_talk=True, mmr=eff_mmr, mmr_lambda=eff_lambda,
             as_of=as_of, record_trace=False,
         )
 
@@ -493,6 +499,8 @@ class AdaptiveRetriever:
             *[(it, "dynamic") for it in search_res["results"]],
         ]
         for item, slot_type in ordered_candidates:
+            if len(kept) >= eff_limit:
+                break
             mid = int(item["id"])
             if mid in seen_ids or (slot_type == "dynamic" and include_pinned and item["kind"] == "persona"):
                 continue
@@ -500,9 +508,9 @@ class AdaptiveRetriever:
             tag = f"[{prefix}#{mid} v{item['version']} {item['kind']} @{item['machine']}/{item['source_client']}]"
             warn = f" (conflict_with={item['contradiction_hints']})" if item.get("contradiction_hints") else ""
             line = f"- {tag}{warn} {item['content'][:MAX_ITEM_CHARS]}"
-            if used_chars + len(line) + 1 > max_chars:
+            if used_chars + len(line) + 1 > eff_chars:
                 if slot_type == "guaranteed" and not kept:
-                    line = line[: max(80, max_chars - used_chars - 1)]
+                    line = line[: max(80, eff_chars - used_chars - 1)]
                 else:
                     break
             lines.append(line)
@@ -530,7 +538,7 @@ class AdaptiveRetriever:
         return {
             "paused": False, "tier": search_res["tier"], "degraded": search_res["degraded"],
             "reason": search_res["reason"], "mmr_applied": search_res.get("mmr_applied", False),
-            "trace_id": trace_id, "global_revision": search_res["global_revision"],
+            "trace_id": trace_id, "budget": budget, "global_revision": search_res["global_revision"],
             "elapsed_ms": elapsed_ms, "pinned_system": "\n".join(pinned_lines),
             "dynamic_packet": f"<memory-recall>\n{chr(10).join(lines)}\n</memory-recall>" if kept else "",
             "guaranteed_items": kept_guaranteed,
