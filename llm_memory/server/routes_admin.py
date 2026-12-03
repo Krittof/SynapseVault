@@ -340,6 +340,41 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         )
         return 200, {"ok": True, "data": res}
 
+    # --- Safe Opt-In Backup-First One-Click Agent Config Installer ---
+    if path == "/v1/agents/install-target" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.agent_installer import detect_agent_config_target
+
+        ag = (ctx.qs.get("agent") or [""])[0]
+        return 200, {"ok": True, "data": detect_agent_config_target(ag)}
+
+    if path == "/v1/agents/install" and method == "POST":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.agent_installer import install_agent_config
+
+        body = ctx.read_json()
+        res = install_agent_config(
+            str(body.get("agent") or ""),
+            origin=str(body.get("origin") or ""),
+            token=str(body.get("token") or ""),
+            mode=str(body.get("mode") or ""),
+            target_path=body.get("target_path") or None,
+            dry_run=bool(body.get("dry_run", True)),
+        )
+        return 200, {"ok": True, "data": res}
+
+    if path == "/v1/agents/uninstall" and method == "POST":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.agent_installer import uninstall_agent_config
+
+        body = ctx.read_json()
+        res = uninstall_agent_config(
+            str(body.get("agent") or ""),
+            target_path=body.get("target_path") or None,
+            dry_run=bool(body.get("dry_run", False)),
+        )
+        return 200, {"ok": True, "data": res}
+
     # --- Automation: Incremental Auto-Watcher + Cloud/Local LLM Auto-Curator ---
     if path == "/v1/config/automation" and method == "GET":
         tokens.authorize(tok, "embedding_config")

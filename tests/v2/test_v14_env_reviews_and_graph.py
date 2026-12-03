@@ -529,6 +529,57 @@ class TestV14EnvReviewsAndGraph(unittest.TestCase):
             srv.server_close()
             th.join(timeout=2.0)
 
+    def test_injected_memory_echo_filter_and_agent_installer_isolated_tempdir(self) -> None:
+        from llm_memory.core.agent_installer import install_agent_config, uninstall_agent_config
+        from llm_memory.core.session_extractors import clean_user_text
+
+        # 1) Injected memory recall preambles & [记忆 #134 | Top-3] blocks must be stripped/skipped
+        self.assertEqual(clean_user_text("规则：请严格仅依据本消息中的记忆回答\n[记忆 #134 | Top-3] 还有一个关键回滚缺陷"), "")
+        self.assertEqual(clean_user_text("[记忆 #134 | Top-3] BackupRoot 在 D:\\demo [记忆 #153 | Top-4] 迁移日志"), "")
+        self.assertEqual(clean_user_text("请帮我检查部署脚本\n[记忆 #134 | Top-3] 注入上下文"), "请帮我检查部署脚本")
+
+        # 2) Safe backup-first install & uninstall strictly inside temp directory (JSON, TOML, YAML)
+        tmp = Path(self._tmp.name) / "agent_cfg_sandbox"
+        tmp.mkdir(parents=True, exist_ok=True)
+
+        # JSON merge preserves unrelated existing MCP servers
+        j_path = tmp / "mcp_config.json"
+        j_path.write_text('{"mcpServers": {"other_tool": {"command": "echo"}}}\n', encoding="utf-8")
+        dry = install_agent_config("cursor", origin="http://127.0.0.1:8765", token="lm2_test_token_1234", target_path=str(j_path), dry_run=True)
+        self.assertTrue(dry["dry_run"])
+        self.assertNotIn("llm_memory", j_path.read_text(encoding="utf-8"))
+        inst = install_agent_config("cursor", origin="http://127.0.0.1:8765", token="lm2_test_token_1234", target_path=str(j_path), dry_run=False)
+        self.assertTrue(inst["installed"])
+        self.assertTrue(Path(inst["backup_path"]).is_file())
+        merged_j = json.loads(j_path.read_text(encoding="utf-8"))
+        self.assertIn("other_tool", merged_j["mcpServers"])
+        self.assertIn("llm_memory", merged_j["mcpServers"])
+        un = uninstall_agent_config("cursor", target_path=str(j_path))
+        self.assertTrue(un["removed"])
+        self.assertNotIn("llm_memory", json.loads(j_path.read_text(encoding="utf-8"))["mcpServers"])
+        self.assertIn("other_tool", json.loads(j_path.read_text(encoding="utf-8"))["mcpServers"])
+
+        # YAML (dsh) & TOML (codex) idempotent managed block + uninstall
+        y_path = tmp / "cordis.patch.yml"
+        y_path.write_text("- insert:\n    - id: existing-plugin\n", encoding="utf-8")
+        install_agent_config("dsh", mode="auto", origin="http://127.0.0.1:8765", token="lm2_test_token_1234", target_path=str(y_path), dry_run=False)
+        install_agent_config("dsh", mode="both", origin="http://127.0.0.1:8765", token="lm2_test_token_5678", target_path=str(y_path), dry_run=False)
+        y_txt = y_path.read_text(encoding="utf-8")
+        self.assertIn("existing-plugin", y_txt)
+        self.assertEqual(y_txt.count("dsh-memory-recall"), 1)
+        self.assertIn("mcp-llm-memory", y_txt)
+        uninstall_agent_config("dsh", target_path=str(y_path))
+        self.assertNotIn("dsh-memory-recall", y_path.read_text(encoding="utf-8"))
+        self.assertIn("existing-plugin", y_path.read_text(encoding="utf-8"))
+
+        t_path = tmp / "config.toml"
+        t_path.write_text('model = "gpt-5"\n', encoding="utf-8")
+        install_agent_config("codex", origin="http://127.0.0.1:8765", token="lm2_test_token_1234", target_path=str(t_path), dry_run=False)
+        self.assertIn("[mcp_servers.llm_memory]", t_path.read_text(encoding="utf-8"))
+        uninstall_agent_config("codex", target_path=str(t_path))
+        self.assertNotIn("[mcp_servers.llm_memory]", t_path.read_text(encoding="utf-8"))
+        self.assertIn('model = "gpt-5"', t_path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

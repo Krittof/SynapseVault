@@ -2,7 +2,9 @@
  * In-place Smooth Accordion Drawers for Agent Mount Manager (Settings, Config & Session Picker).
  * Every toggle animates via CSS Grid `.acc-wrap` / `.acc-inner` with ZERO network refetch or DOM wipe.
  */
-import { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, copyText, el, getAgentModes, helpIcon, t } from './api.js';
+import { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, copyText, el, friendlyError, getAgentModes, helpIcon, showToast, state, t } from './api.js';
+
+const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh']);
 
 function roleLabel(role, zh) {
   if (role === 'reader') return zh ? '只读（仅查询）' : 'Reader (read-only)';
@@ -40,6 +42,109 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   };
   refreshConfigText();
 
+  const canAutoInstall = AUTO_INSTALLABLE_AGENTS.has(ag.id);
+  const autoTargetIn = el('input', { type: 'text', placeholder: zh ? '目标配置文件路径（自动探测）' : 'Target config file path', style: 'flex:1;min-width:240px;' });
+  const autoStatusEl = el('div', { className: 'muted', style: 'font-size:12px;margin:6px 0;' });
+  const autoPreviewBox = el('div');
+  const autoConfirmBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm btn-primary hidden',
+    text: zh ? '✓ 确认一键写入（自动备份原文件）' : '✓ Confirm Auto-Write (Auto-Backup)',
+  });
+  const autoUninstallBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm btn-danger hidden',
+    text: zh ? '↩ 一键卸载移除' : '↩ Uninstall Entry',
+  });
+  const autoPanelAcc = el('div', { className: 'acc-wrap' }, [
+    el('div', { className: 'acc-inner' }, [
+      el('div', { className: 'drawer-card', style: 'margin-top:8px;' }, [
+        el('div', { className: 'row-between', style: 'margin-bottom:6px;' }, [
+          el('strong', { text: zh ? '⚡ 一键自动写入配置（先预览 · 自动 .bak 备份 · 不覆盖现有其他插件）' : '⚡ One-Click Auto-Write (Preview · Auto .bak Backup · Safe Merge)' }),
+          el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', onClick: () => autoPanelAcc.classList.remove('open') }),
+        ]),
+        el('div', { className: 'row', style: 'margin-bottom:6px;' }, [
+          autoTargetIn,
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm btn-accent-soft',
+            text: zh ? '第 1 步：预览写入内容' : 'Step 1: Preview Diff',
+            onClick: () => runAutoInstall(true),
+          }),
+        ]),
+        autoStatusEl,
+        autoPreviewBox,
+        el('div', { className: 'row', style: 'margin-top:8px;' }, [autoConfirmBtn, autoUninstallBtn]),
+      ]),
+    ]),
+  ]);
+
+  const loadInstallTarget = async () => {
+    try {
+      const info = await state.api.request('GET', `/v1/agents/install-target?agent=${encodeURIComponent(ag.id)}`);
+      if (!autoTargetIn.value.trim()) autoTargetIn.value = info.target_path || '';
+      autoStatusEl.textContent = info.exists
+        ? (zh ? `已探测到配置文件（写入前会自动生成 .bak 备份）· ${info.restart_hint}` : `Config detected (auto .bak backup) · ${info.restart_hint}`)
+        : (zh ? `文件尚未创建，写入时将自动新建 · ${info.restart_hint}` : `Will create new config file · ${info.restart_hint}`);
+      autoUninstallBtn.classList.toggle('hidden', !info.already_configured);
+    } catch (e) {
+      autoStatusEl.textContent = friendlyError(e);
+    }
+  };
+
+  const runAutoInstall = async (dryRun) => {
+    if (!ui.token) {
+      showToast(zh ? '请先点击「一键接入」或「保存并生成接入配置」签发密钥后再一键写入' : 'Issue a token first via Connect before auto-writing');
+      return;
+    }
+    autoPreviewBox.innerHTML = '';
+    try {
+      const res = await state.api.request('POST', '/v1/agents/install', {
+        agent: ag.id,
+        mode: ui.connectMode,
+        origin: window.location.origin,
+        token: ui.token,
+        target_path: autoTargetIn.value.trim() || undefined,
+        dry_run: dryRun,
+      });
+      if (dryRun) {
+        autoPreviewBox.append(
+          el('div', { className: 'muted', style: 'font-size:12px;margin-bottom:4px;', text: zh ? `将安全合并到：${res.target_path}${res.backup_path_preview ? `（自动备份至 ${res.backup_path_preview}）` : ''}` : `Will merge into: ${res.target_path}` }),
+          el('pre', { className: 'code', style: 'max-height:170px;overflow:auto;', text: res.managed_block }),
+        );
+        autoConfirmBtn.classList.remove('hidden');
+      } else {
+        autoConfirmBtn.classList.add('hidden');
+        autoUninstallBtn.classList.remove('hidden');
+        autoPreviewBox.appendChild(el('div', {
+          className: 'ok-banner',
+          text: zh
+            ? `✓ 已安全写入 ${res.target_path}${res.backup_path ? `（原文件已备份至 ${res.backup_path}）` : ''}。${res.restart_hint}`
+            : `✓ Installed to ${res.target_path}. ${res.restart_hint}`,
+        }));
+        showToast(zh ? `${ag.label} 一键写入成功！请重启该软件即可生效` : `${ag.label} config installed!`);
+      }
+    } catch (e) {
+      autoPreviewBox.appendChild(el('div', { className: 'err', text: friendlyError(e) }));
+    }
+  };
+
+  autoConfirmBtn.addEventListener('click', () => runAutoInstall(false));
+  autoUninstallBtn.addEventListener('click', async () => {
+    try {
+      const r = await state.api.request('POST', '/v1/agents/uninstall', {
+        agent: ag.id, target_path: autoTargetIn.value.trim() || undefined, dry_run: false,
+      });
+      if (r.removed) {
+        showToast(zh ? `已从 ${r.target_path} 卸载 SynapseVault 配置（原文件已备份）` : `Removed SynapseVault config from ${r.target_path}`);
+        autoUninstallBtn.classList.add('hidden');
+        autoPreviewBox.innerHTML = '';
+      } else {
+        showToast(zh ? '未在目标文件中找到由本工具托管的配置段' : 'No managed entry found');
+      }
+    } catch (e) { showToast(friendlyError(e)); }
+  });
+
   const configAcc = el('div', { className: `acc-wrap${ui.showConfig ? ' open' : ''}` }, [
     el('div', { className: 'acc-inner' }, [
       el('div', { className: 'hint-box', style: 'margin-top:10px;margin-bottom:0;' }, [
@@ -51,11 +156,24 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
         el('div', { className: 'row-between', style: 'margin-bottom:4px;' }, [
           snippetTitle,
           el('div', { className: 'row' }, [
+            canAutoInstall
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm btn-accent-soft',
+                  text: zh ? '⚡ 一键自动写入配置' : '⚡ Auto-Write Config',
+                  onClick: () => {
+                    const willOpen = !autoPanelAcc.classList.contains('open');
+                    autoPanelAcc.classList.toggle('open', willOpen);
+                    if (willOpen) loadInstallTarget();
+                  },
+                })
+              : null,
             ui.token ? el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '仅复制密钥' : 'Copy Token', onClick: () => copyText(ui.token) }) : null,
             el('button', { type: 'button', className: 'btn btn-sm btn-primary', text: t('common.copy'), onClick: () => copyText(curSnippet) }),
             el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', onClick: () => { ui.showConfig = false; configAcc.classList.remove('open'); } }),
           ]),
         ]),
+        autoPanelAcc,
         snippetPre,
         el('div', { className: 'row-between', style: 'margin:8px 0 4px;' }, [
           el('strong', { text: zh ? '2) 自动召回 & 自动捕获规则（让 Agent 主动查记忆 / 记决策）' : '2) Auto-Recall & Auto-Capture Rule' }),
