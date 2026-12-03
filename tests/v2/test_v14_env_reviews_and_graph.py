@@ -468,6 +468,67 @@ class TestV14EnvReviewsAndGraph(unittest.TestCase):
             srv.server_close()
             th.join(timeout=2.0)
 
+    def test_conflict_review_queue_default_winner_decide_and_resolve_all_http(self) -> None:
+        m_high = self.store.add_memory("Billing uses 5% net rebate", scope="project:acme", topic="billing", source_authority="human_verified")
+        m_low = self.store.add_memory("Old doc says tiered rebate", scope="project:acme", topic="billing", source_authority="doc_extracted")
+        rel1 = self.rels.add_relation(m_high["id"], m_low["id"], "contradicts")
+
+        m_a = self.store.add_memory("Timeout is 30s", scope="project:acme", topic="net", source_authority="code_observed")
+        m_b = self.store.add_memory("Timeout is 10s", scope="project:acme", topic="net", source_authority="agent_inferred")
+        rel2 = self.rels.add_relation(m_a["id"], m_b["id"], "contradicts")
+
+        m_c = self.store.add_memory("Rule X applies to EU", scope="project:acme", topic="tax", source_authority="code_observed")
+        m_d = self.store.add_memory("Rule Y applies to US", scope="project:acme", topic="tax", source_authority="code_observed")
+        rel3 = self.rels.add_relation(m_c["id"], m_d["id"], "contradicts")
+
+        tm = TokenManager(self.store)
+        admin_tok = tm.issue_token(role="admin", client_name="admin", allowed_scopes=["*"])["token"]
+        contrib_tok = tm.issue_token(role="contributor", client_name="c-acme", machine="local", allowed_scopes=["project:acme"])["token"]
+        srv = MemoryDaemonServer(("127.0.0.1", 0), self.store)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            origin = f"http://127.0.0.1:{srv.server_address[1]}"
+            http = MemoryHttpClient(origin, admin_tok)
+            c_http = MemoryHttpClient(origin, contrib_tok)
+
+            st = http.request("GET", "/v1/status")
+            self.assertEqual(st["pending_reviews"]["conflicts"], 3)
+            self.assertEqual(st["pending_reviews"]["total"], 3)
+
+            pend = http.request("GET", "/v1/reviews/pending")
+            self.assertEqual(len(pend["conflicts"]), 3)
+            c1 = next(x for x in pend["conflicts"] if x["relation_id"] == rel1["id"])
+            self.assertEqual(c1["recommended_winner_id"], m_high["id"])
+            self.assertIn("higher_authority", c1["recommendation_reason"])
+
+            # Non-admin cannot decide conflicts (403)
+            with self.assertRaises(Exception) as e403:
+                c_http.request("POST", f"/v1/reviews/conflicts/{rel1['id']}/decide", {"decision": "adopt_default"})
+            self.assertIn("403", str(e403.exception))
+
+            # keep_both removes contradicts edge without adding supersedes
+            kb = http.request("POST", f"/v1/reviews/conflicts/{rel3['id']}/decide", {"decision": "keep_both"})
+            self.assertEqual(kb["decision"], "keep_both")
+
+            # adopt_winner chooses explicit winner
+            aw = http.request("POST", f"/v1/reviews/conflicts/{rel1['id']}/decide", {"decision": "adopt_winner", "winner_id": m_high["id"]})
+            self.assertEqual(aw["winner_id"], m_high["id"])
+
+            # resolve-defaults handles remaining conflict rel2 in one click
+            ra = http.request("POST", "/v1/reviews/conflicts/resolve-defaults", {"expected_relation_ids": [rel2["id"]]})
+            self.assertEqual(ra["resolved"], 1)
+            self.assertEqual(ra["items"][0]["winner_id"], m_a["id"])
+
+            pend2 = http.request("GET", "/v1/reviews/pending")
+            self.assertEqual(len(pend2["conflicts"]), 0)
+            c_http.close()
+            http.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

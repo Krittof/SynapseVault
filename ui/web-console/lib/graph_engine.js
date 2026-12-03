@@ -185,12 +185,12 @@ function drawModuleHull2D(ctx, rawPts, color, label, w, h) {
   ctx.restore();
 }
 
-function drawAxes3D(ctx, view, w, h) {
+function drawAxes3D(ctx, view, w, h, isLight) {
   const o = projectPoint3D(0.5, 0.5, 0.5, view, w, h);
   const axes = [
-    { end: projectPoint3D(1.02, 0.5, 0.5, view, w, h), label: view.axisLabels?.x || 'X', color: 'rgba(56,189,248,0.45)' },
-    { end: projectPoint3D(0.5, 1.02, 0.5, view, w, h), label: view.axisLabels?.y || 'Y', color: 'rgba(52,211,153,0.45)' },
-    { end: projectPoint3D(0.5, 0.5, 1.02, view, w, h), label: view.axisLabels?.z || 'Z', color: 'rgba(251,191,36,0.45)' },
+    { end: projectPoint3D(1.02, 0.5, 0.5, view, w, h), label: view.axisLabels?.x || 'X', color: isLight ? 'rgba(2,132,199,0.62)' : 'rgba(56,189,248,0.45)' },
+    { end: projectPoint3D(0.5, 1.02, 0.5, view, w, h), label: view.axisLabels?.y || 'Y', color: isLight ? 'rgba(5,150,105,0.62)' : 'rgba(52,211,153,0.45)' },
+    { end: projectPoint3D(0.5, 0.5, 1.02, view, w, h), label: view.axisLabels?.z || 'Z', color: isLight ? 'rgba(217,119,6,0.65)' : 'rgba(251,191,36,0.45)' },
   ];
   ctx.save();
   ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -213,12 +213,13 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
+  const isLight = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light';
   const nodes = graphData.nodes || [];
   const edges = graphData.edges || [];
   const projected = new Map();
   if (!nodes.length) {
     ctx.save();
-    ctx.fillStyle = '#94a3b8';
+    ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
     ctx.font = '13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(view.emptyText || 'No memories to display in graph yet.', w / 2, h / 2);
@@ -237,7 +238,7 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
     return getModuleKey(n, view.groupBy) === activeMod;
   };
 
-  if (view.mode === '3d') drawAxes3D(ctx, view, w, h);
+  if (view.mode === '3d') drawAxes3D(ctx, view, w, h, isLight);
 
   // 2D Convex Hull for active hovered/locked module
   if (view.mode === '2d' && activeMod) {
@@ -271,7 +272,9 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
       ctx.strokeStyle = hexToRgba(baseColor, isDim ? 0.08 : (bothFocused ? 0.92 : 0.65));
       ctx.lineWidth = bothFocused && activeMod ? 2.2 : 1.5;
     } else {
-      ctx.strokeStyle = `rgba(56, 189, 248, ${isDim ? 0.05 : (bothFocused && activeMod ? 0.48 : 0.24)})`;
+      ctx.strokeStyle = isLight
+        ? `rgba(2, 132, 199, ${isDim ? 0.08 : (bothFocused && activeMod ? 0.56 : 0.30)})`
+        : `rgba(56, 189, 248, ${isDim ? 0.05 : (bothFocused && activeMod ? 0.48 : 0.24)})`;
       ctx.setLineDash([4, 4]);
       ctx.lineWidth = 1.05;
     }
@@ -329,11 +332,11 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
       ctx.stroke();
       ctx.setLineDash([]);
     } else if (isHov || isSel) {
-      ctx.strokeStyle = '#ffffff';
+      ctx.strokeStyle = isLight ? '#0f172a' : '#ffffff';
       ctx.lineWidth = 2.2;
       ctx.stroke();
     } else if (n.source_authority === 'human_verified' && focused) {
-      ctx.strokeStyle = hexToRgba('#e2e8f0', 0.75 * alpha);
+      ctx.strokeStyle = hexToRgba(isLight ? '#0f172a' : '#e2e8f0', (isLight ? 0.62 : 0.75) * alpha);
       ctx.lineWidth = 1.25;
       ctx.stroke();
     }
@@ -352,9 +355,14 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
       if (isHov || isSel || !labelCollides(box[0], box[1], box[2], box[3])) {
         labelsDrawn += 1;
         placedLabels.push(box);
-        ctx.fillStyle = 'rgba(8, 12, 20, 0.82)';
+        ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.90)' : 'rgba(8, 12, 20, 0.82)';
         ctx.fillRect(box[0], box[1], tw + 6, 14);
-        ctx.fillStyle = isHov || isSel ? '#ffffff' : '#dbeafe';
+        if (isLight) {
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(box[0], box[1], tw + 6, 14);
+        }
+        ctx.fillStyle = isLight ? '#0f172a' : (isHov || isSel ? '#ffffff' : '#dbeafe');
         ctx.fillText(lbl, lx, ly);
       }
     }

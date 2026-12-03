@@ -144,22 +144,22 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const ggufIn = el('input', { type: 'text', placeholder: zh ? '本机 .gguf 向量模型文件路径' : 'Path to local .gguf model' });
   const eInfo = el('p', { className: 'muted' });
 
-  const tier0Box = el('div', { className: 'ok-banner', text: t('settings.tier0Banner') });
-  const tier1aBox = el('div', {}, [
+  const tier0Box = el('div', { className: 'acc-wrap open' }, [el('div', { className: 'acc-inner' }, [el('div', { className: 'ok-banner', text: t('settings.tier0Banner') })])]);
+  const tier1aBox = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [
     el('p', { className: 'muted', text: t('settings.tier1aHint'), style: 'margin:0 0 8px;' }),
     el('div', { className: 'grid-2' }, [
       el('label', { className: 'field' }, [zh ? 'Embedding API 地址 (Endpoint URL)' : 'Endpoint URL (Tier 1A)', urlIn]),
       el('label', { className: 'field' }, [zh ? '模型名称 (Model Name)' : 'Model Name', modelIn]),
       el('label', { className: 'field' }, [zh ? 'API Key（加密落盘，永不明文回显）' : 'API Key (write-only)', keyIn]),
     ]),
-  ]);
-  const tier1bBox = el('div', {}, [
+  ])]);
+  const tier1bBox = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [
     el('p', { className: 'muted', text: t('settings.tier1bHint'), style: 'margin:0 0 8px;' }),
     el('div', { className: 'grid-2' }, [
       el('label', { className: 'field' }, [zh ? 'llama-server 可执行文件路径' : 'llama-server Binary Path', llamaIn]),
       el('label', { className: 'field' }, [zh ? 'GGUF 向量模型路径' : 'GGUF Model Path', ggufIn]),
     ]),
-  ]);
+  ])]);
 
   const testBtn = el('button', {
     className: 'btn',
@@ -187,9 +187,9 @@ export async function renderSettingsView(root, { refreshStatus }) {
 
   const syncTierUI = () => {
     const mode = tierSel.value;
-    tier0Box.classList.toggle('hidden', mode !== 'tier0');
-    tier1aBox.classList.toggle('hidden', mode !== 'tier1a');
-    tier1bBox.classList.toggle('hidden', mode !== 'tier1b');
+    tier0Box.classList.toggle('open', mode === 'tier0');
+    tier1aBox.classList.toggle('open', mode === 'tier1a');
+    tier1bBox.classList.toggle('open', mode === 'tier1b');
     testBtn.classList.toggle('hidden', mode !== 'tier1a');
     backfillBtn.classList.toggle('hidden', mode === 'tier0');
   };

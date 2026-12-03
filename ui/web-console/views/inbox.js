@@ -14,7 +14,8 @@ export async function renderInboxView(root, { refreshStatus }) {
 
   const qCard = el('div', { className: 'card' });
   const qList = el('div');
-  const pullBox = el('pre', { className: 'code hidden' });
+  const pullBox = el('pre', { className: 'code' });
+  const pullAcc = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [pullBox])]);
 
   const openPromoteDialog = (ev, onDone) => {
     const contentIn = el('textarea', { style: 'min-height:100px;' });
@@ -89,13 +90,18 @@ export async function renderInboxView(root, { refreshStatus }) {
     if (state.status?.token_role !== 'admin') return;
     try {
       const pr = await state.api.request('GET', '/v1/reviews/pending?limit=100');
-      const cnt = Number(pr.count || (pr.items || []).length || 0);
+      const cnt = Number(pr.count || ((pr.items || []).length + (pr.conflicts || []).length) || 0);
+      const cCnt = (pr.conflicts || []).length;
       if (cnt > 0) {
         reviewBanner.appendChild(
           el('div', { className: 'hint-box row-between', style: 'margin-bottom:14px;' }, [
             el('div', {}, [
-              el('strong', { text: zh ? `🖥 有 ${cnt} 条本机配置 / 升格候选待你逐条确认` : `🖥 ${cnt} machine-env / promotion candidates awaiting your review` }),
-              el('div', { className: 'muted', text: zh ? '支持逐条决定写入本机环境 (env:<machine>)、留原项目或丢弃，也支持一键全部允许（可回滚）。' : 'Decide one by one or approve all into env:<machine> with 1-click rollback.' }),
+              el('strong', {
+                text: cCnt > 0
+                  ? (zh ? `⚡ 有 ${cnt} 项待确认决策（含 ${cCnt} 组记忆冲突 + ${(pr.items || []).length} 条环境配置）` : `⚡ ${cnt} pending decisions (${cCnt} conflicts + ${(pr.items || []).length} env items)`)
+                  : (zh ? `🖥 有 ${cnt} 条本机配置 / 升格候选待你逐条确认` : `🖥 ${cnt} machine-env / promotion candidates awaiting your review`),
+              }),
+              el('div', { className: 'muted', text: zh ? '支持逐条决定（含系统默认推荐），也支持一键按默认处理或一键全部允许（可回滚）。' : 'Review one by one with smart defaults, or apply in one click.' }),
             ]),
             el('button', {
               type: 'button',
@@ -200,21 +206,21 @@ export async function renderInboxView(root, { refreshStatus }) {
           className: 'btn btn-sm',
           text: t('inbox.pullBtn'),
           onClick: async () => {
-            if (!pullBox.classList.contains('hidden')) {
-              pullBox.classList.add('hidden');
+            if (pullAcc.classList.contains('open')) {
+              pullAcc.classList.remove('open');
               return;
             }
             try {
               const pack = await state.api.request('POST', '/v1/consolidate/pull', { scope: '*', claim: false });
               pullBox.textContent = JSON.stringify(pack, null, 2);
-              pullBox.classList.remove('hidden');
+              pullAcc.classList.add('open');
             } catch (e) { showToast(friendlyError(e)); }
           },
         }),
         el('button', { className: 'btn btn-sm', text: t('common.refresh'), onClick: loadInbox }),
       ]),
     ]),
-    pullBox,
+    pullAcc,
     qList,
   );
 

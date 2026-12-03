@@ -18,6 +18,12 @@ import time
 from typing import Any, Iterable
 
 from .batch_ops import record_external_batch
+from .conflict_reviews import (
+    CONFLICT_DECISIONS,
+    decide_conflict,
+    list_pending_conflicts,
+    resolve_all_conflicts_default,
+)
 from .governance import active_blocked_terms
 from .inbox import InboxService
 from .policy import assert_content_safe
@@ -190,7 +196,7 @@ def count_pending_reviews(
         sc_sql = build_scope_filter_sql(allowed_scopes, bound_machine=bound_machine)
         if sc_sql is not None:
             if sc_sql[0] == "1=0":
-                return {"total": 0, "machine_env_candidate": 0, "staged_promotion": 0}
+                return {"total": 0, "machine_env_candidate": 0, "staged_promotion": 0, "conflicts": 0}
             clauses.append(sc_sql[0])
             params.extend(sc_sql[1])
     with store.db.read() as conn:
@@ -214,7 +220,13 @@ def count_pending_reviews(
             promo_cnt += c
         else:
             env_cnt += c
-    return {"total": env_cnt + promo_cnt, "machine_env_candidate": env_cnt, "staged_promotion": promo_cnt}
+    conflict_cnt = len(list_pending_conflicts(store, allowed_scopes=allowed_scopes, bound_machine=bound_machine, limit=200))
+    return {
+        "total": env_cnt + promo_cnt + conflict_cnt,
+        "machine_env_candidate": env_cnt,
+        "staged_promotion": promo_cnt,
+        "conflicts": conflict_cnt,
+    }
 
 
 def _resolve_decision_target(item: dict[str, Any], decision: str, target_scope: str | None) -> tuple[str, str]:
@@ -429,10 +441,14 @@ def stage_curated_batch_candidates(
 __all__ = [
     "REVIEW_DECISIONS",
     "REVIEW_KINDS",
+    "CONFLICT_DECISIONS",
     "stage_review_item",
     "stage_curated_batch_candidates",
     "list_pending_reviews",
+    "list_pending_conflicts",
     "count_pending_reviews",
     "decide_review",
+    "decide_conflict",
     "approve_all_reviews",
+    "resolve_all_conflicts_default",
 ]

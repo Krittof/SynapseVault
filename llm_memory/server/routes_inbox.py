@@ -7,7 +7,15 @@ from typing import TYPE_CHECKING
 
 from ..core.governance import active_blocked_terms
 from ..core.policy import assert_content_safe
-from ..core.reviews import approve_all_reviews, decide_review, list_pending_reviews, stage_review_item
+from ..core.reviews import (
+    approve_all_reviews,
+    decide_conflict,
+    decide_review,
+    list_pending_conflicts,
+    list_pending_reviews,
+    resolve_all_conflicts_default,
+    stage_review_item,
+)
 from ..core.store import normalize_scope
 from ..core.validators import env_scope_for_machine
 
@@ -112,13 +120,44 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
         eff_scopes = None if (tok.role == "admin" and "*" in tok.allowed_scopes) else tok.allowed_scopes
         return 200, {"ok": True, "data": store.save_vectors_batch(body.get("items") or [], allowed_scopes=eff_scopes, bound_machine=bound_machine)}
 
-    # --- Human Review Queue (Machine-Env Configs & Staged Promotions) ---
+    # --- Human Review Queue (Machine-Env Configs, Staged Promotions & Unresolved Conflicts) ---
     if path == "/v1/reviews/pending" and method == "GET":
         tokens.authorize(tok, "inbox_list")
         rkind = (qs.get("review_kind") or [None])[0]
         lim = int((qs.get("limit") or ["100"])[0])
         items = list_pending_reviews(store, allowed_scopes=tok.allowed_scopes, bound_machine=bound_machine, review_kind=rkind or None, limit=lim)
-        return 200, {"ok": True, "data": {"items": items, "count": len(items)}}
+        conflicts = [] if rkind else list_pending_conflicts(store, allowed_scopes=tok.allowed_scopes, bound_machine=bound_machine, limit=lim)
+        return 200, {"ok": True, "data": {"items": items, "conflicts": conflicts, "count": len(items) + len(conflicts)}}
+
+    if path == "/v1/reviews/conflicts/resolve-defaults" and method == "POST":
+        tokens.authorize(tok, "reclassify")
+        body = ctx.read_json()
+        res = resolve_all_conflicts_default(
+            store, s.relations,
+            expected_relation_ids=body.get("expected_relation_ids"),
+            actor=tok.client_name,
+            allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
+        )
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
+
+    if path.startswith("/v1/reviews/conflicts/") and path.endswith("/decide") and method == "POST":
+        tokens.authorize(tok, "reclassify")
+        id_str = path[len("/v1/reviews/conflicts/") : -len("/decide")].strip("/")
+        if not id_str.isdigit():
+            raise ValueError("conflict relation_id must be a positive integer")
+        body = ctx.read_json()
+        res = decide_conflict(
+            store, s.relations, int(id_str),
+            decision=str(body.get("decision") or "adopt_default"),
+            winner_id=int(body["winner_id"]) if body.get("winner_id") is not None else None,
+            actor=tok.client_name,
+            allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
+        )
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
 
     if path == "/v1/reviews/stage" and method == "POST":
         body = ctx.read_json()

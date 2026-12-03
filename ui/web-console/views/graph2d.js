@@ -528,11 +528,14 @@ export async function renderGraph2dView(root) {
   card.append(toolbar, stageWrap);
   root.appendChild(card);
 
+  const onThemeChange = () => draw();
+  window.addEventListener('sv-theme-change', onThemeChange);
   await loadGraph();
   return () => {
     window.removeEventListener('mouseup', onDragEnd);
     window.removeEventListener('blur', onDragEnd);
     window.removeEventListener('mousemove', onWinMouseMove);
     window.removeEventListener('resize', onResize);
+    window.removeEventListener('sv-theme-change', onThemeChange);
   };
 }

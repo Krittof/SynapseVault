@@ -4,6 +4,7 @@
  * with dry_run preview & Batch Rollback, Revisions modal, suppress/restore, forget).
  */
 import { closeDialog, el, friendlyError, helpIcon, openActionMenu, openDialog, showToast, state, t } from '../lib/api.js';
+import { openBatchesModal, openBatchModal } from '../lib/memories_batch_modal.js';
 
 const AUTHORITIES = ['human_verified', 'code_observed', 'doc_extracted', 'agent_inferred'];
 const KINDS = ['episode', 'user_profile', 'transient', 'persona'];
@@ -31,7 +32,14 @@ export async function renderMemoriesView(root, { refreshStatus }) {
   const searchCard = el('div', { className: 'card' });
   const h3 = el('h3', {}, [t('memories.title'), helpIcon('scope')]);
   const qInput = el('input', { type: 'text', placeholder: t('memories.searchPlaceholder'), style: 'flex:1;min-width:210px;' });
-  const scopeInput = el('input', { type: 'text', value: '*', style: 'width:150px;', placeholder: t('memories.scopePlaceholder') });
+  const moduleSel = el('select', { style: 'min-width:190px;max-width:260px;' }, [
+    el('option', { value: '*', text: zh ? '全部模块（按时间倒序）' : 'All Modules (Chronological)' }),
+    el('option', { value: 'personal', text: zh ? '🧠 核心常驻记忆 (personal)' : '🧠 Core Global (personal)' }),
+    el('option', { value: '__custom__', text: zh ? '✏ 自定义作用域...' : '✏ Custom Scope...' }),
+  ]);
+  const customScopeIn = el('input', { type: 'text', value: '', className: 'hidden', style: 'width:150px;', placeholder: t('memories.scopePlaceholder') });
+  const moduleLabelMap = new Map([['personal', zh ? '🧠 核心常驻记忆 (personal)' : '🧠 Core Global (personal)']]);
+  const activeScope = () => (moduleSel.value === '__custom__' ? (customScopeIn.value.trim() || '*') : (moduleSel.value || '*'));
   const kindFilter = buildSelect(KINDS, '', null, zh ? '全部类型' : 'All kinds');
   const authFilter = buildSelect(AUTHORITIES, '', (a) => authLabel(a, zh), zh ? '全部权威度' : 'All authorities');
   const pinnedOnly = el('input', { type: 'checkbox' });
@@ -129,149 +137,6 @@ export async function renderMemoriesView(root, { refreshStatus }) {
     ]);
   };
 
-  const openBatchModal = (onDone) => {
-    const actSel = buildSelect(
-      ['move_scope', 'reclassify', 'replace', 'supersede', 'suppress', 'restore', 'forget'],
-      'move_scope',
-      (a) => (zh ? {
-        move_scope: '批量迁移作用域 (move_scope)',
-        reclassify: '批量改类型/主题/权威度 (reclassify)',
-        replace: '批量搜索替换文本 (replace)',
-        supersede: '批量取代旧记忆 (supersede)',
-        suppress: '批量暂停 (suppress)',
-        restore: '批量恢复 (restore)',
-        forget: '批量永久遗忘 (forget)',
-      }[a] : a),
-    );
-    const idsNote = el('p', {
-      className: 'muted',
-      style: 'margin-top:0;font-size:12px;',
-      text: selectedIds.size
-        ? (zh ? `已勾选 ${selectedIds.size} 条记忆（将仅作用于勾选 ID）` : `Selected ${selectedIds.size} IDs (scoped to selection)`)
-        : (zh ? '未勾选单条：将按当前筛选栏（作用域/类型/权威度）+ 下方关键词筛选' : 'No rows checked: will use current filters + keyword below'),
-    });
-    const kwIn = el('input', { type: 'text', placeholder: zh ? '正文包含关键词（可选）' : 'Content contains (optional)' });
-    const pTargetSc = el('input', { type: 'text', placeholder: 'personal / project:slug' });
-    const pFind = el('input', { type: 'text', placeholder: zh ? '查找文本 (replace)' : 'Find text (replace)' });
-    const pRepl = el('input', { type: 'text', placeholder: zh ? '替换为 (replace)' : 'Replace with' });
-    const pRegex = el('input', { type: 'checkbox' });
-    const pWin = el('input', { type: 'number', min: '1', placeholder: zh ? '新真理记忆 ID (supersede)' : 'Winner ID (supersede)' });
-    const pKind = buildSelect(KINDS, '', null, zh ? '不修改类型' : 'Keep kind');
-    const pTopic = el('input', { type: 'text', placeholder: zh ? '新主题 (reclassify 可选)' : 'New topic (reclassify)' });
-    const pAuth = buildSelect(AUTHORITIES, '', (a) => authLabel(a, zh), zh ? '不修改权威度' : 'Keep authority');
-    const previewBox = el('div');
-
-    const buildReq = () => {
-      const wantIncSup = actSel.value === 'restore' ? true : incSup.checked;
-      const filt = selectedIds.size
-        ? { ids: [...selectedIds], include_suppressed: wantIncSup }
-        : {
-          scope: scopeInput.value.trim() || '*',
-          kind: kindFilter.value || undefined,
-          source_authority: authFilter.value || undefined,
-          query_contains: kwIn.value.trim() || undefined,
-          include_suppressed: wantIncSup,
-        };
-      const params = {};
-      if (pTargetSc.value.trim()) params.target_scope = pTargetSc.value.trim();
-      if (pFind.value) { params.find = pFind.value; params.replace = pRepl.value; if (pRegex.checked) params.regex = true; }
-      if (pWin.value) params.winner_id = Number(pWin.value);
-      if (pKind.value) params.kind = pKind.value;
-      if (pTopic.value.trim()) params.topic = pTopic.value.trim();
-      if (pAuth.value) params.source_authority = pAuth.value;
-      return { action: actSel.value, filter: filt, params };
-    };
-
-    const runPreview = async () => {
-      previewBox.innerHTML = '';
-      try {
-        const req = buildReq();
-        const r = await state.api.request('POST', '/v1/memories/batch', { ...req, dry_run: true });
-        previewBox.appendChild(el('p', {
-          text: zh ? `预览命中 ${r.matched_count} 条（以下展示前 ${r.preview.length} 条）：` : `Dry-run matched ${r.matched_count} items:`,
-        }));
-        const pre = el('pre', { className: 'code', style: 'max-height:180px;overflow:auto;', text: JSON.stringify(r.preview, null, 2) });
-        previewBox.appendChild(pre);
-        if (r.matched_count > 0) {
-          previewBox.appendChild(el('button', {
-            type: 'button',
-            className: req.action === 'forget' ? 'btn btn-danger' : 'btn btn-primary',
-            text: zh ? `确认执行（影响 ${r.matched_count} 条，可按批次号回滚）` : `Confirm Execute (${r.matched_count} items)`,
-            onClick: async () => {
-              try {
-                const ex = await state.api.request('POST', '/v1/memories/batch', { ...req, dry_run: false, confirm_token: r.confirm_token });
-                closeDialog();
-                selectedIds.clear();
-                const errNote = (ex.errors || []).length
-                  ? (zh ? `，跳过冲突 ${ex.errors.length} 条` : `, ${ex.errors.length} skipped`)
-                  : '';
-                showToast(zh ? `批量完成：影响 ${ex.affected} 条${errNote}（批次 ${ex.batch_id}）` : `Batch done: ${ex.affected} affected${errNote} (${ex.batch_id})`);
-                await refreshStatus();
-                await onDone();
-              } catch (e) { showToast(friendlyError(e)); }
-            },
-          }));
-        }
-      } catch (e) { previewBox.appendChild(el('p', { className: 'err', text: friendlyError(e) })); }
-    };
-
-    openDialog(zh ? '🛠 大规模批量纠错（两阶段预览确认）' : '🛠 Bulk Remediation (Two-Phase Dry-Run)', [
-      idsNote,
-      el('div', { className: 'grid-2' }, [
-        el('label', { className: 'field' }, [zh ? '批量操作' : 'Action', actSel]),
-        el('label', { className: 'field' }, [zh ? '关键词过滤' : 'Keyword Filter', kwIn]),
-        el('label', { className: 'field' }, [zh ? '目标作用域 (move_scope)' : 'Target Scope', pTargetSc]),
-        el('label', { className: 'field' }, [zh ? '新类型 (reclassify)' : 'New Kind', pKind]),
-        el('label', { className: 'field' }, [zh ? '新权威度 (reclassify)' : 'New Authority', pAuth]),
-        el('label', { className: 'field' }, [zh ? '查找文本 (replace)' : 'Find Text', pFind]),
-        el('label', { className: 'field' }, [zh ? '替换为 (replace)' : 'Replace With', pRepl]),
-        el('label', { className: 'field' }, [zh ? '新主题 (reclassify)' : 'New Topic', pTopic]),
-        el('label', { className: 'field' }, [zh ? '胜出 ID (supersede)' : 'Winner ID', pWin]),
-      ]),
-      el('label', { className: 'row muted', style: 'margin:4px 0;' }, [pRegex, zh ? '使用正则替换 (regex)' : 'Use Regex (replace)']),
-      el('div', { className: 'row', style: 'margin:8px 0;' }, [
-        el('button', { type: 'button', className: 'btn btn-primary', text: zh ? '第 1 步：Dry-Run 预览影响' : 'Step 1: Dry-Run Preview', onClick: runPreview }),
-        el('button', { type: 'button', className: 'btn', text: t('common.cancel'), onClick: closeDialog }),
-      ]),
-      previewBox,
-    ]);
-  };
-
-  const openBatchesModal = async (onDone) => {
-    try {
-      const res = await state.api.request('GET', '/v1/batches?limit=25');
-      const items = res.batches || [];
-      if (!items.length) {
-        openDialog(zh ? '批次记录与一键回滚' : 'Batch History & Rollback', el('p', { className: 'muted', text: t('common.noData') }));
-        return;
-      }
-      const rows = items.map((b) => el('div', { className: 'card', style: 'margin-bottom:8px;padding:10px;' }, [
-        el('div', { className: 'row-between' }, [
-          el('strong', { text: `${b.batch_id} · ${b.action} (${b.affected})` }),
-          b.rolled_back_at
-            ? el('span', { className: 'pill pill-warn', text: zh ? '已回滚' : 'Rolled back' })
-            : (b.action !== 'forget'
-              ? el('button', {
-                className: 'btn btn-sm btn-danger',
-                text: zh ? '一键回滚' : 'Rollback',
-                onClick: async () => {
-                  try {
-                    const rb = await state.api.request('POST', `/v1/batches/${encodeURIComponent(b.batch_id)}/rollback`, {});
-                    closeDialog();
-                    showToast(zh ? `已回滚 ${rb.reverted} 条记忆` : `Reverted ${rb.reverted} memories`);
-                    await refreshStatus();
-                    await onDone();
-                  } catch (e) { showToast(friendlyError(e)); }
-                },
-              })
-              : el('span', { className: 'muted', text: zh ? '不可撤销' : 'Permanent' })),
-        ]),
-        el('div', { className: 'muted', text: `${b.actor} · ${b.created_at}` }),
-      ]));
-      openDialog(zh ? '批次记录与一键回滚（含自动整理批次）' : 'Batch History & 1-Click Rollback', rows);
-    } catch (e) { showToast(friendlyError(e)); }
-  };
-
   const openRevisionsModal = async (m) => {
     try {
       const r = await state.api.request('GET', `/v1/memories/${m.id}/revisions`);
@@ -295,8 +160,19 @@ export async function renderMemoriesView(root, { refreshStatus }) {
     bulkBar.innerHTML = '';
     bulkBar.append(
       el('span', { className: 'muted', text: zh ? `已勾选 ${selectedIds.size} 条` : `${selectedIds.size} selected` }),
-      el('button', { className: 'btn btn-sm btn-primary', text: zh ? '🛠 批量纠错 / 迁移 / 替换' : '🛠 Bulk Remediate', onClick: () => openBatchModal(loadList) }),
-      el('button', { className: 'btn btn-sm', text: zh ? '↩ 批次历史 / 一键回滚' : '↩ Batch Rollback', onClick: () => openBatchesModal(loadList) }),
+      el('button', {
+        className: 'btn btn-sm btn-primary',
+        text: zh ? '🛠 批量纠错 / 迁移 / 替换' : '🛠 Bulk Remediate',
+        onClick: () => openBatchModal({
+          zh, selectedIds, activeScope, kindFilter, authFilter, incSup, authLabel,
+          kinds: KINDS, authorities: AUTHORITIES, buildSelect, refreshStatus, onDone: loadList,
+        }),
+      }),
+      el('button', {
+        className: 'btn btn-sm',
+        text: zh ? '↩ 批次历史 / 一键回滚' : '↩ Batch Rollback',
+        onClick: () => openBatchesModal({ zh, refreshStatus, onDone: loadList }),
+      }),
     );
     if (selectedIds.size) {
       bulkBar.appendChild(
@@ -307,11 +183,21 @@ export async function renderMemoriesView(root, { refreshStatus }) {
 
   const loadList = async () => {
     const q = qInput.value.trim();
-    const sc = scopeInput.value.trim() || '*';
+    const sc = activeScope();
     listWrap.innerHTML = '';
     renderBulkBar();
     try {
       let items;
+      if (sc !== '*') {
+        const modLabel = moduleLabelMap.get(sc) || sc;
+        listWrap.appendChild(el('div', { className: 'row-between', style: 'margin:4px 0 8px;' }, [
+          el('span', { className: 'pill pill-ok', text: zh ? `当前限定模块：${modLabel}` : `Filtered to Module: ${modLabel}` }),
+          el('button', {
+            type: 'button', className: 'btn btn-sm btn-ghost', text: zh ? '显示全部模块' : 'Show All Modules',
+            onClick: () => { moduleSel.value = '*'; customScopeIn.classList.add('hidden'); incPersonal.checked = true; loadList(); },
+          }),
+        ]));
+      }
       if (q) {
         const res = await state.api.request('POST', '/v1/search', {
           query: q, scope: sc, include_personal: incPersonal.checked, kind: kindFilter.value || undefined, limit: 25,
@@ -432,14 +318,47 @@ export async function renderMemoriesView(root, { refreshStatus }) {
     } catch (e) { listWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) })); }
   };
 
+  const loadModuleOptions = async () => {
+    try {
+      const m = await state.api.request('GET', '/v1/modules');
+      const prev = moduleSel.value;
+      moduleSel.innerHTML = '';
+      moduleSel.appendChild(el('option', { value: '*', text: zh ? '全部模块（按时间倒序）' : 'All Modules (Chronological)' }));
+      const coreCnt = Number(m.core?.active_count || 0);
+      const coreLbl = zh ? `🧠 核心常驻记忆 (${coreCnt})` : `🧠 Core Global (${coreCnt})`;
+      moduleLabelMap.set('personal', coreLbl);
+      moduleSel.appendChild(el('option', { value: 'personal', text: coreLbl }));
+      for (const e of (m.envs || [])) {
+        const lbl = `🖥 ${e.display_name || e.name} (${e.active_count || 0})`;
+        moduleLabelMap.set(e.name, lbl);
+        moduleSel.appendChild(el('option', { value: e.name, text: lbl }));
+      }
+      for (const p of (m.projects || [])) {
+        const lbl = `📦 ${p.display_name || p.name} (${p.active_count || 0})`;
+        moduleLabelMap.set(p.name, lbl);
+        moduleSel.appendChild(el('option', { value: p.name, text: lbl }));
+      }
+      moduleSel.appendChild(el('option', { value: '__custom__', text: zh ? '✏ 自定义作用域...' : '✏ Custom Scope...' }));
+      if ([...moduleSel.options].some((o) => o.value === prev)) moduleSel.value = prev;
+    } catch { /* fallback defaults remain usable */ }
+  };
+
   qInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(); });
-  scopeInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(); });
-  [kindFilter, authFilter, pinnedOnly].forEach((n) => n.addEventListener('change', loadList));
+  customScopeIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(); });
+  moduleSel.addEventListener('change', () => {
+    const isCustom = moduleSel.value === '__custom__';
+    customScopeIn.classList.toggle('hidden', !isCustom);
+    if (isCustom) { customScopeIn.focus(); return; }
+    // Restricting to a concrete project/env module disables personal blending by default so only Module A shows
+    incPersonal.checked = (moduleSel.value === '*' || moduleSel.value === 'personal');
+    loadList();
+  });
+  [kindFilter, authFilter, pinnedOnly, incSup].forEach((n) => n.addEventListener('change', loadList));
 
   searchCard.append(
     h3,
     el('div', { className: 'row', style: 'margin-bottom:6px;flex-wrap:wrap;' }, [
-      qInput, scopeInput, kindFilter, authFilter,
+      qInput, moduleSel, customScopeIn, kindFilter, authFilter,
       el('label', { className: 'row muted' }, [pinnedOnly, zh ? '仅看红线' : 'Pinned only']),
       el('label', { className: 'row muted' }, [incPersonal, t('memories.includePersonal')]),
       el('label', { className: 'row muted' }, [incSup, t('memories.includeSuppressed')]),
@@ -493,9 +412,10 @@ export async function renderMemoriesView(root, { refreshStatus }) {
           aContent.value = '';
           aAliases.value = '';
           aPinned.checked = false;
-          if (scopeInput.value.trim() !== '*' && scopeInput.value.trim() !== sc) scopeInput.value = '*';
+          if (activeScope() !== '*' && activeScope() !== sc) { moduleSel.value = '*'; customScopeIn.classList.add('hidden'); }
           showToast(t('common.saved'));
           await refreshStatus();
+          await loadModuleOptions();
           await loadList();
         } catch (e) { showToast(friendlyError(e)); }
       },
@@ -503,5 +423,5 @@ export async function renderMemoriesView(root, { refreshStatus }) {
   );
 
   root.append(searchCard, addCard);
-  await loadList();
+  await Promise.all([loadModuleOptions(), loadList()]);
 }

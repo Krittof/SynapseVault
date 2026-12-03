@@ -21,6 +21,26 @@ const TABS = [
   { id: 'settings', icon: '⚙', render: renderSettingsView },
 ];
 
+state.theme = localStorage.getItem('llmmem.theme') === 'light' ? 'light' : 'dark';
+document.documentElement.dataset.theme = state.theme;
+
+function syncThemeButton() {
+  const btn = document.getElementById('themeBtn');
+  if (!btn) return;
+  const zh = state.lang === 'zh';
+  const isLight = state.theme === 'light';
+  btn.textContent = isLight ? (zh ? '🌙 深色' : '🌙 Dark') : (zh ? '☀ 浅色' : '☀ Light');
+  btn.title = isLight ? (zh ? '切换为深色主题' : 'Switch to Dark Theme') : (zh ? '切换为浅色主题' : 'Switch to Light Theme');
+}
+
+function toggleTheme() {
+  state.theme = state.theme === 'light' ? 'dark' : 'light';
+  localStorage.setItem('llmmem.theme', state.theme);
+  document.documentElement.dataset.theme = state.theme;
+  syncThemeButton();
+  window.dispatchEvent(new CustomEvent('sv-theme-change', { detail: { theme: state.theme } }));
+}
+
 document.addEventListener('click', () => {
   document.getElementById('helpPopover')?.classList.add('hidden');
 });
@@ -94,6 +114,7 @@ function openBeginnerGuideModal() {
 
 function renderChrome() {
   const zh = state.lang === 'zh';
+  syncThemeButton();
   document.getElementById('guideBtn').textContent = zh ? '? 新手引导' : '? Quick Guide';
   document.getElementById('brandSub').textContent = zh ? '本地多 Agent 统一记忆库 · 127.0.0.1' : 'Local Multi-Agent Memory · 127.0.0.1';
   document.getElementById('tokenBtn').textContent = t('common.tokenBtn');
@@ -135,13 +156,21 @@ function renderStatusBar() {
   pills.appendChild(el('span', { className: 'pill', text: `${zh ? '收件箱' : 'Inbox'}: ${s.counts?.inbox_pending ?? 0}` }));
   pills.appendChild(el('span', { className: 'pill', text: `Rev: ${s.global_revision}` }));
   if (s.rss_mb != null) pills.appendChild(el('span', { className: 'pill', text: `RAM: ${s.rss_mb} MB` }));
-  const prTotal = Number(s.pending_reviews?.total || 0);
+  const pr = s.pending_reviews || {};
+  const prTotal = Number(pr.total || 0);
+  const prConflicts = Number(pr.conflicts || 0);
+  const prEnv = prTotal - prConflicts;
   if (prTotal > 0 && s.token_role === 'admin') {
+    const revText = prConflicts > 0 && prEnv > 0
+      ? (zh ? `⚡ 冲突/配置待确认 (${prTotal})` : `⚡ Conflicts & Env (${prTotal})`)
+      : prConflicts > 0
+        ? (zh ? `⚡ 记忆冲突待裁决 (${prConflicts})` : `⚡ Pending Conflicts (${prConflicts})`)
+        : (zh ? `🖥 待确认本机配置 (${prTotal})` : `🖥 Pending Env Review (${prTotal})`);
     pills.appendChild(
       el('button', {
         type: 'button',
         className: 'pill pill-review',
-        text: zh ? `🖥 待确认本机配置 (${prTotal})` : `🖥 Pending Env Review (${prTotal})`,
+        text: revText,
         onClick: () => openEnvReviewModal({ refreshStatus, onChanged: renderActiveView }),
       }),
     );
@@ -218,6 +247,7 @@ async function boot() {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
 
+  document.getElementById('themeBtn')?.addEventListener('click', toggleTheme);
   document.getElementById('guideBtn').addEventListener('click', openBeginnerGuideModal);
   document.getElementById('langBtn').addEventListener('click', toggleLanguage);
   document.getElementById('authLangBtn').addEventListener('click', toggleLanguage);
