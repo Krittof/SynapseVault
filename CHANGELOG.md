@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
+
+## [2.0.0] - 2026-12-03
+
+> **Major Milestone Release (100% Backward-Compatible with v1.x)** — Lossless automatic SQLite migration (`v2 -> v5`), zero breaking changes to `/v1/*` HTTP or MCP interfaces, zero required third-party Python dependencies, and zero external CDN assets.
+
+### Highlights & Architecture
+- **3-Layer Scope Isolation (`personal` / `env:<machine>` / `project:<slug>`)**:
+  - Dedicated machine-environment layer (`env:<machine>`) shares local proxies, toolchains, and LAN hosts across projects on the same machine while enforcing strict cross-machine isolation via `bound_machine` RBAC.
+  - Friendly module display names (`display_name`), auto-detected `workspace_path`, sample excerpts, and in-place module rename/unmount/remount/archive actions.
+- **4-Tier Truth Authority & Conflict-Safe Recall**:
+  - Deterministic ranking across multi-source facts (`human_verified > code_observed > doc_extracted > agent_inferred`), automatic bi-temporal `supersedes` folding, and MMR protection for active `contradicts` pairs with `[CONFLICT]` cues.
+- **Unified Human Review Modal (Conflicts + Machine-Env Configs + Staged Promotions)**:
+  - Unresolved `contradicts` pairs surface alongside machine-bound config candidates in a single 1-by-1 decision popup with deterministic **`★ Default Pick`** recommendations, **`Prev` / `Next`** navigation, draft preservation across steps, **`Keep Both`**, and **1-click Resolve All Defaults** / **Rollbackable Approve All** (`batch_audit_log`).
+  - Atomic single-transaction conflict resolution deduplicates symmetric `(A->B, B->A)` pairs, prevents mutual `supersedes` cycles, and logs clean `conflict_resolve` audit revisions.
+- **Full-Auto Global Promotion, Bulk Remediation & Adaptive Injection Cutoff**:
+  - Leak-guardrailed auto-promotion to `personal` (`pinned=False`) with `auto` / `confirm` modes.
+  - Single-item in-place reclassify/promote and two-phase Bulk Remediation (`dry_run` -> `confirm_token` -> 1-click atomic `rollback_batch`).
+  - Dual-gate adaptive relevance cutoff (`min_score` + `min_ratio_to_top`) that injects `0` items on irrelevant turns while preserving `pinned` guardrails and conflict pairs.
+- **Pure-Canvas 2D / 3D Module-Aware Relation Graph (Zero CDN, Zero WebGL)**:
+  - Dual-mode **2D Plane** (convex hull cluster outlines, viewport-clamped hover tooltips, anti-overlap labels) and **3D Star Map** (4 projection presets, interactive orbit/zoom).
+  - Module Capsules lock focus by `Scope` / `Topic` / `Kind`; clickable Node Inspector displays relations, authority, mount state, and neighbor jumps; full Light & Dark Canvas themes.
+- **Backup-First 1-Click Agent Auto-Write & Honest Connection Lifecycle**:
+  - Safe two-phase **One-Click Auto-Write (`POST /v1/agents/install`)** and **Uninstall** for **Antigravity**, **Cursor**, **Claude**, **Codex**, and **DeepSeek Harness (`dsh`)**: strict per-agent directory & filename allowlists, symlink/junction fail-closed checks, strict loopback origin/token validation, `dry_run` preview, atomic writes with unique `.bak-synapsevault-<ts>-<rand>` backups, and idempotent merging without overwriting existing plugins/servers.
+  - Honest 4-state Agent status (**`● Live`** verified by `last_used_at` / **`✓ Written · Restart App`** / **`⏳ Awaiting Config`** / **`Paused`** / **`Not Connected`**) plus **1-click Cancel / Disconnect & Revoke** (non-destructive: all imported memories remain safely preserved in SQLite).
+- **Read-Only Session Import Tracking & Anti-Echo Filtering**:
+  - `GET /v1/sessions/discover` joins `source_sessions` to show live **`✓ Imported X/N`** and per-session **`✓ Imported`** / **`🔄 +K new`** badges immediately after import, with 3-layer idempotent deduplication across disconnect/reconnect cycles.
+  - Hardened `clean_user_text()` strips `<long_term_memory_context>`, `<memory_context>`, `<synapsevault_memory>`, and `[记忆 #N | Top-K]` injected recall wrappers without truncating genuine user prompts.
+  - Staging Inbox intentionally buffers raw chats (so greetings like `"hello"` are distilled/filtered by the opt-in LLM Auto-Curator or Curator Agent) and holds machine-bound configs for explicit human confirmation.
+- **Next-Gen Web Console UX**:
+  - Complete **Light & Dark Theme** with topbar 1-click switch (`localStorage` persisted).
+  - **Smooth CSS Grid Accordions** across Agent Mount drawers, Inbox pull preview, review confirm strips, and 3-Tier Settings (zero DOM wipe / zero page flash).
+  - **Memories Module Filter dropdown** (chronological by default, strictly scoped to Module A when selected), streamlined **`⋯`** floating action menus with 1-click **`🔒 Make Decay-Immune` (`user_profile`)** and **`📌 Pin Guardrail`**.
+  - **9-Step Interactive Spotlight Walkthrough Tour** with glowing cutout framing, automatic tab switching, and dedicated highlight on the clickable conflict/env review pill.
+  - Clickable **`Active`** and **`Inbox`** topbar shortcut pills, plus descriptive tooltips on **`Rev`** and **`RAM`**.
+- **Security Audits & Cross-Platform CI**:
+  - Hardened through **2 rounds of independent adversarial code & security audits** (0 P0 vulnerabilities remaining; 63/63 `tests/v2` unit & architecture-guard tests passing).
+  - Added native **ARM64 Linux CI** (`ubuntu-24.04-arm`) alongside x64 Linux, Windows, and macOS.
+
+## [1.1.1] - 2026-11-28
+- Bilingual Web Console polish, Beginner Quick-Start Guide, and full User Manual.
+
+## [1.1.0] - 2026-11-28
+- Guaranteed `pinned` guardrail slots, MMR diversity reranking, bi-temporal `as_of` validity, persisted `recall_traces`, 3-layer Progressive Disclosure MCP (`memory_index` -> `memory_timeline` -> `memory_get`), Markdown mirror (`export-md`), and customizable recall injection budgets.
+
+## [1.0.0] - 2026-11-27
+- Initial local-first pure-stdlib Track 1 daemon (`127.0.0.1`), SQLite WAL + FTS5 Tier 0 engine, optional Tier 1A/1B semantic fallback, 4-role RBAC tokens, DSH native bridge, and MCP stdio server.

@@ -1,7 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.0.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
+[![Release: v2.0.0](https://img.shields.io/badge/release-v2.0.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.0.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
@@ -135,6 +136,18 @@ Tested on compound queries containing 3× near-duplicate paraphrases + distinct 
 | **Real-World Recall** *(12 cross-Agent queries)* | `0%` cold start · `58.3%` naive keyword search | **`100.0%` Recall@1** (`12/12`, MRR `1.000`) | **+41.7 pp** over naive search |
 | **Bilingual Stress Recall** *(44 queries + 1,000 memories)* | `63.6%` R@1 / `68.2%` R@5 naive search | **`97.73%` R@1 / `100.0%` R@5** (`0` leaks) | **+34.1 pp R@1 / +31.8 pp R@5** |
 | **Idle Footprint** | Heavy resident embedding / vector DB containers | **`~17–25 MB` RAM · `0 MB` VRAM** | Pure stdlib SQLite WAL + FTS5 |
+
+---
+
+## What's New in `v2.0.0` (Major Milestone · 100% Backward-Compatible with v1.x)
+
+> Upgrading from `v1.x` is completely automatic and lossless (`SQLite schema v2 -> v5`, zero breaking API/MCP changes). Full notes in [CHANGELOG.md](CHANGELOG.md).
+
+- **Unified Conflict & Machine-Env Review Modal (with Smart Defaults)**: Unresolved `contradicts` pairs and machine-bound configs (`env:<machine>`) surface together in a 1-by-1 decision popup with deterministic **`★ Default Pick`** recommendations (`human_verified > code_observed > doc_extracted > agent_inferred` > `pinned` > newer), **`Prev` / `Next`** navigation with draft preservation, **`Keep Both`**, and **1-click Resolve All Defaults** / **Rollbackable Approve All**.
+- **Safe Backup-First 1-Click Agent Auto-Write & Honest Connection Status**: Auto-detects config files for **Antigravity**, **Cursor**, **Claude**, **Codex**, and **DeepSeek Harness (`dsh`)**; previews exact merged changes (`dry_run`), creates unique `.bak-synapsevault-*` backups before atomic writes, enforces strict directory/filename/symlink guardrails, distinguishes **`● Live`** vs **`✓ Written · Restart App`** vs **`⏳ Awaiting Config`**, and offers **1-click Cancel / Disconnect & Revoke** (never deletes imported memories).
+- **Per-Session Import Badges & Anti-Echo Filtering**: Displays **`✓ Imported X/N`** and per-session **`✓ Imported`** / **`🔄 +K new`** badges with 3-layer idempotent deduplication across reconnects, and automatically strips injected `<long_term_memory_context>` / `[记忆 #N | Top-K]` blocks so recalled memory never echoes back into chat imports. *(Note: Staging Inbox intentionally buffers raw chats for noise-free distillation by the opt-in LLM Auto-Curator / Curator Agent and holds machine-local configs for human review.)*
+- **Next-Gen Web Console (Light & Dark Themes · Smooth Accordions · Spotlight Tour)**: One-click **Light / Dark theme** toggle (including Light-adapted 2D/3D Canvas Graph), zero-flash CSS Grid accordions across all collapsible panels, **Memories Module Filter dropdown**, streamlined **`⋯`** row menus with 1-click **`🔒 Make Decay-Immune` (`user_profile`)**, clickable **`Active` / `Inbox`** shortcut pills, and a **9-step Interactive Spotlight Walkthrough Tour**.
+- **Hardened & ARM64-Verified**: Passed **2 rounds of independent adversarial security & UX audits** (`0` P0 remaining), **63/63** unit & architecture-guard tests (`<= 550` lines/module, `0` third-party Python deps, `0` CDN), and native **ARM64 Linux CI** (`ubuntu-24.04-arm`).
 
 ---
 
