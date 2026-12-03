@@ -27,6 +27,7 @@ from .validators import (
     SOURCE_AUTHORITIES,
     StoreError,
     TOKEN_ROLES,
+    build_scope_filter_sql,
     normalize_scope,
     slugify_workspace,
     validate_content,
@@ -268,11 +269,12 @@ class MemoryStore:
         clauses: list[str] = []
         params: list[Any] = []
         if scopes is not None:
-            norm_scopes = sorted({normalize_scope(s) for s in scopes if s})
-            if not norm_scopes:
-                return []
-            clauses.append(f"scope IN ({','.join('?' for _ in norm_scopes)})")
-            params.extend(norm_scopes)
+            sc_sql = build_scope_filter_sql(scopes)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return []
+                clauses.append(sc_sql[0])
+                params.extend(sc_sql[1])
         elif scope is not None:
             clauses.append("scope=?")
             params.append(normalize_scope(scope))

@@ -19,6 +19,7 @@ from typing import Any, Iterable
 from ..contracts import DiversityReranker, EmbeddingProvider, RecallTraceStore
 from .authority import (
     annotate_conflicts,
+    apply_adaptive_cutoff,
     assemble_recall_packet_entries,
     authority_multiplier,
     build_conflict_map,
@@ -82,11 +83,12 @@ def _is_time_valid(row: dict[str, Any], now_epoch: float) -> bool:
 
 def resolve_search_scopes(
     scope: str | None, *, include_personal: bool = True, allowed_scopes: Iterable[str] | None = None
-) -> tuple[list[str], str | None]:
+) -> tuple[list[str] | None, str | None]:
     if scope == "*":
-        if allowed_scopes is not None and "*" not in set(allowed_scopes):
-            return [normalize_scope(s) for s in allowed_scopes if s != "*" and not s.endswith(":*")], None
-        return [], None
+        if allowed_scopes is None or "*" in set(allowed_scopes):
+            return None, None
+        kept = [s.strip() for s in allowed_scopes if isinstance(s, str) and s.strip()]
+        return kept, None
     primary = normalize_scope(scope)
     wanted = [primary]
     project_boost_scope: str | None = None
@@ -149,7 +151,7 @@ class AdaptiveRetriever:
             self._pool = None
 
     def _doc_tokens(self, row: dict[str, Any]) -> tuple[str, Counter[str], int]:
-        key = (row["id"], row["version"], row["content_sha256"])
+        key = (row["id"], row["version"], row["content_sha256"], str(row.get("topic") or ""))
         if self._tok_cache_size > 0:
             with self._tok_lock:
                 cached = self._tok_cache.get(key)
@@ -234,7 +236,7 @@ class AdaptiveRetriever:
             if project_boost_scope and row.get("scope") == project_boost_scope:
                 combined *= PROJECT_SCOPE_BOOST
             combined *= compute_temporal_multiplier(row, eval_ts) * authority_multiplier(row)
-            reranked.append((row, round(combined, 4), maxsim))
+            reranked.append((row, round(combined, 4), maxsim, round(lex, 4)))
         reranked.sort(key=lambda x: (x[1], x[2], x[0]["updated_at"]), reverse=True)
         return reranked[:limit]
 
@@ -257,22 +259,10 @@ class AdaptiveRetriever:
                 self._qvec_cache.popitem(last=False)
 
     def _maybe_record_trace(
-        self,
-        *,
-        enabled: bool,
-        query: str,
-        scope: str | None,
-        channel: str,
-        client: str | None,
-        machine: str | None,
-        tier: str,
-        degraded: bool,
-        reason: str,
-        mmr_applied: bool,
-        guaranteed_count: int,
-        items: list[dict[str, Any]],
-        global_revision: int,
-        elapsed_ms: float,
+        self, *, enabled: bool, query: str, scope: str | None, channel: str,
+        client: str | None, machine: str | None, tier: str, degraded: bool, reason: str,
+        mmr_applied: bool, guaranteed_count: int, items: list[dict[str, Any]],
+        global_revision: int, elapsed_ms: float,
     ) -> str | None:
         if not enabled or self.trace_store is None:
             return None
@@ -281,19 +271,11 @@ class AdaptiveRetriever:
             return None
         try:
             return self.trace_store.record(
-                query=query,
-                scope=str(scope or "personal"),
-                channel=channel,
-                source_client=str(client or "local"),
-                machine=str(machine or "local"),
-                tier=tier,
-                degraded=degraded,
-                reason=reason,
-                mmr_applied=mmr_applied,
-                guaranteed_count=guaranteed_count,
-                returned_items=items,
-                global_revision=global_revision,
-                elapsed_ms=elapsed_ms,
+                query=query, scope=str(scope or "personal"), channel=channel,
+                source_client=str(client or "local"), machine=str(machine or "local"),
+                tier=tier, degraded=degraded, reason=reason, mmr_applied=mmr_applied,
+                guaranteed_count=guaranteed_count, returned_items=items,
+                global_revision=global_revision, elapsed_ms=elapsed_ms,
             )
         except Exception:
             return None
@@ -305,7 +287,8 @@ class AdaptiveRetriever:
         min_cosine: float = MIN_COSINE_DEFAULT, skip_small_talk: bool = False,
         respect_pause: bool = False, deadline_ms: float | None = None,
         mmr: bool = True, mmr_lambda: float = DEFAULT_MMR_LAMBDA, as_of: float | None = None,
-        include_superseded: bool = False,
+        include_superseded: bool = False, adaptive: bool = False,
+        min_score: float = 0.25, min_ratio_to_top: float = 0.45,
         record_trace: bool = False, trace_client: str | None = None,
         trace_machine: str | None = None, trace_channel: str = "search",
     ) -> dict[str, Any]:
@@ -323,8 +306,8 @@ class AdaptiveRetriever:
             return {"tier": "skipped", "degraded": False, "reason": "small_talk", "mmr_applied": False, "trace_id": None, "global_revision": rev, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "results": []}
 
         target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes)
-        if scope != "*" and not target_scopes:
-            return {"tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "trace_id": None, "global_revision": rev, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "results": []}
+        if target_scopes is not None and not target_scopes:
+            return {"tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "adaptive_dropped": 0, "superseded_filtered": 0, "trace_id": None, "global_revision": rev, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "results": []}
 
         provider = self.embedding_provider
         q_norm = normalize_text(query)
@@ -340,7 +323,7 @@ class AdaptiveRetriever:
         eval_epoch = float(as_of) if as_of is not None else time.time()
         rows = [
             r for r in self.store.list_memories(
-                scope=None, scopes=target_scopes if target_scopes else None,
+                scope=None, scopes=target_scopes,
                 include_suppressed=False, include_forgotten=False,
                 kind=kind, machine=machine, source_client=source_client,
             )
@@ -390,7 +373,7 @@ class AdaptiveRetriever:
                     cos = _dot(q_vec, d_vec)
                     if cos >= min_cosine:
                         adj = cos * (PROJECT_SCOPE_BOOST if project_boost_scope and r.get("scope") == project_boost_scope else 1.0) * authority_multiplier(r)
-                        sem_scored.append((r, adj))
+                        sem_scored.append((r, adj, cos))
                 sem_scored.sort(key=lambda x: x[1], reverse=True)
                 if sem_scored:
                     tier = "tier1_hybrid_rrf"
@@ -398,15 +381,16 @@ class AdaptiveRetriever:
                     by_id: dict[int, dict[str, Any]] = {}
                     cos_map: dict[int, float] = {}
                     lex_map: dict[int, float] = {}
-                    for rank, (row, lscore, _) in enumerate(lex_hits, start=1):
-                        by_id[row["id"]], lex_map[row["id"]] = row, lscore
+                    maxsim_map: dict[int, float] = {}
+                    for rank, (row, lscore, msim, _rawlex) in enumerate(lex_hits, start=1):
+                        by_id[row["id"]], lex_map[row["id"]], maxsim_map[row["id"]] = row, lscore, msim
                         rrf[row["id"]] = rrf.get(row["id"], 0.0) + 1.0 / (RRF_K + rank)
-                    for rank, (row, cos) in enumerate(sem_scored[:pool_size], start=1):
-                        by_id[row["id"]], cos_map[row["id"]] = row, round(cos, 4)
+                    for rank, (row, _adj, raw_cos) in enumerate(sem_scored[:pool_size], start=1):
+                        by_id[row["id"]], cos_map[row["id"]] = row, round(raw_cos, 4)
                         rrf[row["id"]] = rrf.get(row["id"], 0.0) + 1.0 / (RRF_K + rank)
                     for mid, rscore in sorted(rrf.items(), key=lambda kv: kv[1], reverse=True)[:pool_size]:
                         item = dict(by_id[mid])
-                        item.update({"score": round(rscore, 6), "lexical_score": lex_map.get(mid), "cosine": cos_map.get(mid), "match_channel": "hybrid"})
+                        item.update({"score": round(rscore, 6), "lexical_score": lex_map.get(mid), "clause_maxsim": maxsim_map.get(mid), "cosine": cos_map.get(mid), "match_channel": "hybrid"})
                         candidate_pool.append(item)
                 else:
                     degraded, fallback_reason = True, "no_vectors_above_floor"
@@ -414,8 +398,8 @@ class AdaptiveRetriever:
                 degraded, fallback_reason = True, embed_err or "embedding_unavailable"
 
         if not candidate_pool:
-            for row, score, maxsim in lex_hits[:pool_size]:
-                candidate_pool.append({**row, "score": score, "clause_maxsim": maxsim, "match_channel": "lexical_maxsim"})
+            for row, score, maxsim, raw_lex in lex_hits[:pool_size]:
+                candidate_pool.append({**row, "score": score, "clause_maxsim": maxsim, "raw_lexical": raw_lex, "match_channel": "lexical_maxsim"})
 
         mmr_applied = False
         if mmr and lim >= 2 and len(candidate_pool) > lim:
@@ -427,11 +411,16 @@ class AdaptiveRetriever:
         else:
             final_items = candidate_pool[:lim]
 
+        final_items, dropped_ids = apply_adaptive_cutoff(
+            final_items, adaptive=adaptive, min_score=min_score, min_ratio_to_top=min_ratio_to_top,
+            tier=tier, min_cosine=min_cosine,
+        )
+        adaptive_dropped = len(dropped_ids)
         active_by_id = {int(r["id"]): r for r in rows}
-        if expand_relations and final_items and len(final_items) < lim:
+        if expand_relations and not adaptive and final_items and len(final_items) < lim:
             seed_ids = [it["id"] for it in final_items[:3]]
             neighbors = self.relations.get_neighbors(seed_ids, confirmed_only=True)
-            seen = {it["id"] for it in final_items}
+            seen = {it["id"] for it in final_items} | dropped_ids
             for sid in seed_ids:
                 for edge in neighbors.get(sid, []):
                     nid = edge["neighbor_id"]
@@ -447,16 +436,18 @@ class AdaptiveRetriever:
         conflict_map = build_conflict_map([int(it["id"]) for it in final_items], self.relations)
         final_items = protect_conflict_pairs(final_items, candidate_pool, active_by_id, conflict_map, lim)
         annotate_conflicts(final_items, conflict_map)
+        eff_reason = fallback_reason or ("adaptive_cutoff" if adaptive_dropped else "ok")
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         trace_id = self._maybe_record_trace(
             enabled=record_trace, query=query, scope=scope, channel=trace_channel,
             client=trace_client, machine=trace_machine, tier=tier, degraded=degraded,
-            reason=fallback_reason or "ok", mmr_applied=mmr_applied, guaranteed_count=0,
+            reason=eff_reason, mmr_applied=mmr_applied, guaranteed_count=0,
             items=final_items, global_revision=rev, elapsed_ms=elapsed_ms,
         )
         return {
-            "tier": tier, "degraded": degraded, "reason": fallback_reason or "ok",
-            "mmr_applied": mmr_applied, "superseded_filtered": len(superseded_ids), "trace_id": trace_id,
+            "tier": tier, "degraded": degraded, "reason": eff_reason,
+            "mmr_applied": mmr_applied, "adaptive_dropped": adaptive_dropped,
+            "superseded_filtered": len(superseded_ids), "trace_id": trace_id,
             "scopes_searched": target_scopes if target_scopes else ["*"],
             "global_revision": rev, "elapsed_ms": elapsed_ms,
             "results": final_items,
@@ -467,6 +458,7 @@ class AdaptiveRetriever:
         allowed_scopes: Iterable[str] | None = None, limit: int | None = None,
         max_chars: int | None = None, include_pinned: bool = True,
         max_guaranteed: int | None = None, mmr: bool | None = None, mmr_lambda: float | None = None,
+        adaptive: bool | None = None, min_score: float | None = None, min_ratio_to_top: float | None = None,
         as_of: float | None = None, include_superseded: bool = False,
         record_trace: bool = False, trace_client: str | None = None,
         trace_machine: str | None = None, trace_channel: str = "recall_packet",
@@ -475,14 +467,21 @@ class AdaptiveRetriever:
         if self.store.is_paused():
             return {"paused": True, "global_revision": self.store.global_revision(), "trace_id": None, "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
         target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes)
+        if target_scopes is not None and not target_scopes:
+            return {"paused": False, "tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "adaptive_dropped": 0, "trace_id": None, "global_revision": self.store.global_revision(), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
         gov, persona_state = load_governance(self.store), load_persona(self.store)
         budget = resolve_recall_budget(
             gov, source_client=trace_client,
-            overrides={"limit": limit, "max_chars": max_chars, "max_guaranteed": max_guaranteed, "mmr": mmr, "mmr_lambda": mmr_lambda},
+            overrides={
+                "limit": limit, "max_chars": max_chars, "max_guaranteed": max_guaranteed,
+                "mmr": mmr, "mmr_lambda": mmr_lambda, "adaptive": adaptive,
+                "min_score": min_score, "min_ratio_to_top": min_ratio_to_top,
+            },
         )
         eff_limit = max(1, min(int(budget["limit"]), MAX_PACKET_ITEMS))
         eff_chars = max(MIN_BUDGET_CHARS, min(int(budget["max_chars"]), MAX_BUDGET_CHARS))
         eff_guaranteed, eff_mmr, eff_lambda = int(budget["max_guaranteed"]), bool(budget["mmr"]), float(budget["mmr_lambda"])
+        eff_adaptive, eff_min_s, eff_min_r = bool(budget["adaptive"]), float(budget["min_score"]), float(budget["min_ratio_to_top"])
         eval_epoch = float(as_of) if as_of is not None else time.time()
 
         pinned_lines: list[str] = []
@@ -490,7 +489,7 @@ class AdaptiveRetriever:
         eligible_by_id: dict[int, dict[str, Any]] = {}
         if include_pinned:
             eligible_rows = [
-                r for r in self.store.list_memories(scope=None, scopes=target_scopes if target_scopes else None, limit=500)
+                r for r in self.store.list_memories(scope=None, scopes=target_scopes, limit=500)
                 if is_record_included(gov, source_client=r.get("source_client"), machine=r.get("machine"), scope=r.get("scope"), topic=r.get("topic"))
                 and is_content_eligible_for_persona(r["content"], persona_state)
                 and _is_time_valid(r, eval_epoch)
@@ -509,6 +508,7 @@ class AdaptiveRetriever:
         search_res = self.search(
             query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes,
             limit=eff_limit, skip_small_talk=True, mmr=eff_mmr, mmr_lambda=eff_lambda,
+            adaptive=eff_adaptive, min_score=eff_min_s, min_ratio_to_top=eff_min_r,
             as_of=as_of, include_superseded=include_superseded, record_trace=False,
         )
 
@@ -529,6 +529,7 @@ class AdaptiveRetriever:
         return {
             "paused": False, "tier": search_res["tier"], "degraded": search_res["degraded"],
             "reason": search_res["reason"], "mmr_applied": search_res.get("mmr_applied", False),
+            "adaptive_dropped": int(search_res.get("adaptive_dropped", 0)),
             "trace_id": trace_id, "budget": budget, "global_revision": search_res["global_revision"],
             "elapsed_ms": elapsed_ms, "pinned_system": "\n".join(pinned_lines),
             "dynamic_packet": f"<memory-recall>\n{chr(10).join(lines)}\n</memory-recall>" if kept else "",

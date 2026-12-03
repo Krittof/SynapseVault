@@ -38,7 +38,7 @@ CURATOR_OPS = frozenset({
     "relate", "delete_relation", "vectors_missing", "vectors_upsert",
 })
 ADMIN_DIRECT_WRITE_OPS = frozenset({
-    "add", "correct", "suppress", "restore", "forget", "pin",
+    "add", "correct", "suppress", "restore", "forget", "pin", "reclassify", "promote",
 })
 DSH_HOST_OPS = frozenset({
     "dsh_source_session", "dsh_source_event",
@@ -48,7 +48,7 @@ DSH_BRIDGE_OPS = frozenset({"dsh_bridge_query"})
 ADMIN_CONFIG_OPS = frozenset({
     "token_manage", "governance_manage", "pause_manage",
     "embedding_config", "persona_manage", "persona_observer_manage",
-    "backup_manage", "module_manage",
+    "backup_manage", "module_manage", "batch_manage",
 })
 
 

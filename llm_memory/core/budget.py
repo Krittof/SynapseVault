@@ -19,6 +19,10 @@ MIN_BUDGET_CHARS = 240
 MAX_BUDGET_CHARS = 8000
 MIN_MMR_LAMBDA = 0.05
 MAX_MMR_LAMBDA = 1.0
+MIN_CUTOFF_SCORE = 0.0
+MAX_CUTOFF_SCORE = 1.0
+MIN_CUTOFF_RATIO = 0.0
+MAX_CUTOFF_RATIO = 1.0
 
 RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
     "lean": {
@@ -27,6 +31,9 @@ RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
         "max_chars": 900,
         "mmr": True,
         "mmr_lambda": 0.65,
+        "adaptive": True,
+        "min_score": 0.30,
+        "min_ratio_to_top": 0.50,
     },
     "balanced": {
         "limit": 4,
@@ -34,6 +41,9 @@ RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
         "max_chars": 1400,
         "mmr": True,
         "mmr_lambda": 0.72,
+        "adaptive": True,
+        "min_score": 0.25,
+        "min_ratio_to_top": 0.45,
     },
     "deep": {
         "limit": 8,
@@ -41,6 +51,9 @@ RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
         "max_chars": 3200,
         "mmr": True,
         "mmr_lambda": 0.78,
+        "adaptive": True,
+        "min_score": 0.20,
+        "min_ratio_to_top": 0.35,
     },
 }
 
@@ -86,6 +99,14 @@ def _normalize_single_budget(raw: dict[str, Any] | None, *, fallback: dict[str, 
         out["mmr"] = raw["mmr"]
     if "mmr_lambda" in raw and raw["mmr_lambda"] is not None:
         out["mmr_lambda"] = _clamp_float(raw["mmr_lambda"], MIN_MMR_LAMBDA, MAX_MMR_LAMBDA, float(out["mmr_lambda"]))
+    if "adaptive" in raw and type(raw["adaptive"]) is bool:
+        out["adaptive"] = raw["adaptive"]
+    if "min_score" in raw and raw["min_score"] is not None:
+        out["min_score"] = _clamp_float(raw["min_score"], MIN_CUTOFF_SCORE, MAX_CUTOFF_SCORE, float(out["min_score"]))
+    if "min_ratio_to_top" in raw and raw["min_ratio_to_top"] is not None:
+        out["min_ratio_to_top"] = _clamp_float(
+            raw["min_ratio_to_top"], MIN_CUTOFF_RATIO, MAX_CUTOFF_RATIO, float(out["min_ratio_to_top"])
+        )
 
     # Keep guaranteed slots <= total limit
     if out["max_guaranteed"] > out["limit"]:
@@ -139,7 +160,7 @@ def merge_recall_budget(current: dict[str, Any], updates: dict[str, Any]) -> dic
     if preset in RECALL_BUDGET_PRESETS:
         merged.update(RECALL_BUDGET_PRESETS[preset])
         merged["preset"] = preset
-    for k in ("limit", "max_guaranteed", "max_chars", "mmr", "mmr_lambda"):
+    for k in ("limit", "max_guaranteed", "max_chars", "mmr", "mmr_lambda", "adaptive", "min_score", "min_ratio_to_top"):
         if k in updates and updates[k] is not None:
             merged[k] = updates[k]
     if isinstance(updates.get("client_overrides"), dict):
@@ -156,7 +177,7 @@ def merge_recall_budget(current: dict[str, Any], updates: dict[str, Any]) -> dic
                 if c_preset in RECALL_BUDGET_PRESETS:
                     base_c.update(RECALL_BUDGET_PRESETS[c_preset])
                     base_c["preset"] = c_preset
-                for k in ("limit", "max_guaranteed", "max_chars", "mmr", "mmr_lambda"):
+                for k in ("limit", "max_guaranteed", "max_chars", "mmr", "mmr_lambda", "adaptive", "min_score", "min_ratio_to_top"):
                     if k in cvals and cvals[k] is not None:
                         base_c[k] = cvals[k]
                 ov_map[clean_c] = base_c

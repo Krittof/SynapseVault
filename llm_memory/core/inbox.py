@@ -16,6 +16,7 @@ from typing import Any, Iterable
 from .db import sha256_text, utc_now
 from .governance import active_blocked_terms, is_record_auto_consolidate, load_governance
 from .policy import ContentBlockedError, assert_content_safe
+from .validators import build_scope_filter_sql
 from .relations import RelationsService
 from .store import (
     INBOX_STATUSES,
@@ -109,6 +110,7 @@ class InboxService:
         status: str | None = "pending",
         scope: str | None = None,
         scopes: Iterable[str] | None = None,
+        exclude_staged_promotions: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
         lim = max(1, min(int(limit), 1000))
@@ -120,15 +122,17 @@ class InboxService:
             clauses.append("status=?")
             params.append(status)
         if scopes is not None:
-            norm_scopes = sorted({normalize_scope(s) for s in scopes if s})
-            if not norm_scopes:
-                return []
-            placeholders = ",".join("?" for _ in norm_scopes)
-            clauses.append(f"scope IN ({placeholders})")
-            params.extend(norm_scopes)
+            sc_sql = build_scope_filter_sql(scopes)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return []
+                clauses.append(sc_sql[0])
+                params.extend(sc_sql[1])
         elif scope is not None:
             clauses.append("scope=?")
             params.append(normalize_scope(scope))
+        if exclude_staged_promotions:
+            clauses.append("metadata NOT LIKE '%\"requires_human_confirm\":true%'")
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(lim)
         with self.db.read() as conn:
@@ -200,6 +204,7 @@ class InboxService:
         allowed_scopes: Iterable[str] | None = None,
         inbox_limit: int = 30,
         claim: bool = True,
+        exclude_staged_promotions: bool = False,
     ) -> dict[str, Any]:
         gov = load_governance(self.store)
         blocked_terms = active_blocked_terms(self.store)
@@ -218,12 +223,16 @@ class InboxService:
             status="pending",
             scope=query_scope,
             scopes=query_scopes,
+            exclude_staged_promotions=exclude_staged_promotions,
             limit=max(1, min(int(inbox_limit), 200)),
         )
         eligible: list[dict[str, Any]] = []
         blocked_ids: list[int] = []
         skipped_gov = 0
         for row in inbox_rows:
+            if exclude_staged_promotions and isinstance(row.get("metadata"), dict) and row["metadata"].get("requires_human_confirm"):
+                skipped_gov += 1
+                continue
             if not is_record_auto_consolidate(
                 gov, source_client=row.get("source_client"), machine=row.get("machine")
             ):
@@ -334,6 +343,8 @@ class InboxService:
                     source_client=source_client,
                     machine=machine,
                     session_ref=session_ref,
+                    pinned=False,
+                    source_authority=item.get("source_authority"),
                     actor=actor,
                 )
                 mid = int(saved["id"])
@@ -349,16 +360,23 @@ class InboxService:
         for rel in relations_in:
             if not isinstance(rel, dict):
                 continue
-            src_id = rel.get("source_id")
-            dst_id = rel.get("target_id")
-            if src_id is None and isinstance(rel.get("source_idx"), int):
+            raw_src, raw_dst = rel.get("source_id"), rel.get("target_id")
+            src_id = raw_src if (type(raw_src) is int and raw_src > 0) else None
+            dst_id = raw_dst if (type(raw_dst) is int and raw_dst > 0) else None
+            if src_id is None and type(rel.get("source_idx")) is int:
                 src_id = idx_to_id.get(rel["source_idx"])
-            if dst_id is None and isinstance(rel.get("target_idx"), int):
+            if dst_id is None and type(rel.get("target_idx")) is int:
                 dst_id = idx_to_id.get(rel["target_idx"])
             rel_type = str(rel.get("relation_type") or "related").strip()
             if rel_type not in RELATION_TYPES:
                 rel_type = "related"
-            if isinstance(src_id, int) and isinstance(dst_id, int) and src_id != dst_id:
+            if type(src_id) is int and type(dst_id) is int and src_id != dst_id:
+                src_mem = self.store.get_memory(src_id)
+                dst_mem = self.store.get_memory(dst_id)
+                if src_mem is None or dst_mem is None:
+                    continue
+                if not (_scope_ok(src_mem["scope"]) and _scope_ok(dst_mem["scope"])):
+                    continue
                 try:
                     self.relations.add_relation(src_id, dst_id, rel_type, weight=float(rel.get("weight", 1.0)))
                     relations_added += 1

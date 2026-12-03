@@ -11,12 +11,175 @@ memory packs (`project:<slug>` scopes or named `topic` packs), and when a client
 
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable
 
-from .governance import is_scope_included, is_topic_included, load_governance, save_governance
-from .store import MemoryStore, normalize_scope, validate_label
+from .db import sha256_text, utc_now
+from .governance import active_blocked_terms, is_scope_included, is_topic_included, load_governance, save_governance
+from .policy import assert_content_safe
+from .relations import RelationsService
+from .store import (
+    ConflictError,
+    MemoryStore,
+    NotFoundError,
+    normalize_scope,
+    validate_content,
+    validate_importance,
+    validate_kind,
+    validate_label,
+    validate_search_terms,
+    validate_source_authority,
+)
 
 MODULE_ACTIONS = ("unmount", "remount", "suppress", "restore", "forget")
+
+
+def reclassify_memory(
+    store: MemoryStore,
+    memory_id: int,
+    *,
+    scope: str | None = None,
+    kind: str | None = None,
+    topic: str | None = None,
+    source_authority: str | None = None,
+    importance: float | None = None,
+    content: str | None = None,
+    search_terms: Any = None,
+    expected_version: int | None = None,
+    actor: str = "admin",
+) -> dict[str, Any]:
+    """In-place reclassify or move a memory across scopes/kinds/topics while preserving ID & history."""
+    if type(memory_id) is not int or memory_id < 1:
+        raise ValueError("memory_id must be a positive integer")
+    actor, now = validate_label(actor, "actor"), utc_now()
+    new_scope = normalize_scope(scope) if (scope is not None and str(scope).strip()) else None
+    new_kind = validate_kind(kind) if (kind is not None and str(kind).strip()) else None
+    new_topic = validate_label(topic, "topic", allow_empty=True) if topic is not None else None
+    new_auth = validate_source_authority(source_authority) if (source_authority is not None and str(source_authority).strip()) else None
+    new_imp = validate_importance(importance) if importance is not None else None
+    new_content = validate_content(content) if content is not None else None
+    new_terms = validate_search_terms(search_terms) if search_terms is not None else None
+
+    if new_content is not None or new_terms is not None:
+        assert_content_safe(new_content or "", new_terms, blocked_terms=active_blocked_terms(store))
+
+    with store.db.write() as conn:
+        row = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+        if row is None:
+            raise NotFoundError(f"Memory #{memory_id} not found")
+        if row["status"] != "active":
+            raise ConflictError(f"Memory #{memory_id} is not active")
+        if expected_version is not None and int(row["version"]) != int(expected_version):
+            raise ConflictError(f"CAS version mismatch for memory #{memory_id}: expected {expected_version}, got {row['version']}")
+
+        eff_scope = new_scope if new_scope is not None else row["scope"]
+        eff_kind = new_kind if new_kind is not None else row["kind"]
+        eff_topic = new_topic if new_topic is not None else row["topic"]
+        eff_auth = new_auth if new_auth is not None else (row["source_authority"] or "agent_inferred")
+        eff_imp = new_imp if new_imp is not None else float(row["importance"] or 1.0)
+        eff_content = new_content if new_content is not None else row["content"]
+        eff_terms_json = json.dumps(new_terms, ensure_ascii=False) if new_terms is not None else row["search_terms"]
+        eff_digest = sha256_text(eff_content)
+
+        if eff_kind == "persona" and int(row["suppressed"]) == 1:
+            raise ConflictError("Cannot reclassify a suppressed memory to `persona`; restore it first")
+
+        content_changed = eff_content != row["content"]
+        terms_changed = eff_terms_json != row["search_terms"]
+        if eff_scope != row["scope"] or eff_digest != row["content_sha256"]:
+            tomb = conn.execute(
+                "SELECT memory_id FROM memory_tombstones WHERE scope=? AND content_sha256=?",
+                (eff_scope, eff_digest),
+            ).fetchone()
+            if tomb is not None:
+                raise ConflictError(f"Target scope '{eff_scope}' has tombstone #{tomb['memory_id']} for this content")
+            dup = conn.execute(
+                "SELECT id FROM memories WHERE scope=? AND content_sha256=? AND status='active' AND id != ? LIMIT 1",
+                (eff_scope, eff_digest, memory_id),
+            ).fetchone()
+            if dup is not None:
+                raise ConflictError(f"Target scope '{eff_scope}' already has active memory #{dup['id']} with identical content")
+
+        new_ver = int(row["version"]) + (1 if (content_changed or terms_changed) else 0)
+        rev = store.db.bump_revision(conn)
+        conn.execute(
+            """
+            UPDATE memories
+            SET scope=?, kind=?, topic=?, source_authority=?, importance=?,
+                content=?, search_terms=?, content_sha256=?, version=?, updated_rev=?, updated_at=?
+            WHERE id=?
+            """,
+            (eff_scope, eff_kind, eff_topic, eff_auth, eff_imp, eff_content, eff_terms_json, eff_digest, new_ver, rev, now, memory_id),
+        )
+        if content_changed:
+            conn.execute("DELETE FROM embedding_cache WHERE memory_id=?", (memory_id,))
+        conn.execute(
+            "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
+            "VALUES(?, ?, 'reclassify', ?, ?, ?, ?)",
+            (memory_id, new_ver, eff_content, eff_terms_json, actor, now),
+        )
+        updated = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
+    if content_changed:
+        store.vectors.evict_memory(memory_id)
+    return {**store._row_to_dict(updated), "global_revision": rev}
+
+
+def promote_memory_to_global(
+    store: MemoryStore,
+    relations: RelationsService,
+    memory_id: int,
+    *,
+    content: str | None = None,
+    kind: str = "user_profile",
+    topic: str | None = None,
+    search_terms: Any = None,
+    source_authority: str = "human_verified",
+    actor: str = "admin",
+) -> dict[str, Any]:
+    """Promote a project memory into reusable global `personal` memory (never auto-pinned) + `elaborates` edge."""
+    src = store.get_memory(memory_id)
+    if src is None:
+        raise NotFoundError(f"Memory #{memory_id} not found")
+    if src["status"] != "active":
+        raise ConflictError(f"Memory #{memory_id} is forgotten")
+    eff_content = validate_content(content if content is not None else src["content"])
+    eff_terms = validate_search_terms(search_terms if search_terms is not None else src.get("search_terms"))
+    assert_content_safe(eff_content, eff_terms, blocked_terms=active_blocked_terms(store))
+    eff_topic = validate_label(topic if topic is not None else (src.get("topic") or ""), "topic", allow_empty=True)
+    eff_kind = validate_kind(kind)
+    eff_auth = validate_source_authority(source_authority)
+
+    created = store.add_memory(
+        eff_content,
+        kind=eff_kind,
+        scope="personal",
+        search_terms=eff_terms,
+        topic=eff_topic,
+        source_client=actor,
+        machine=src.get("machine") or "local",
+        session_ref=f"promoted_from:{src['scope'][:96]}:#{memory_id}"[:128],
+        pinned=False,
+        importance=float(src.get("importance") or 1.0),
+        source_authority=eff_auth,
+        actor=actor,
+    )
+    rel = None
+    if int(created["id"]) != int(memory_id):
+        try:
+            rel = relations.add_relation(int(created["id"]), int(memory_id), "elaborates", weight=1.0, confirmed=True)
+        except Exception:
+            rel = None
+    return {"promoted": created, "source_memory_id": memory_id, "relation": rel}
+
+
+def _scope_allowed(scope: str, allowed_scopes: Iterable[str] | None) -> bool:
+    if allowed_scopes is None:
+        return True
+    pats = list(allowed_scopes)
+    if "*" in pats:
+        return True
+    norm = normalize_scope(scope)
+    return any((p == "*" or (p.endswith(":*") and norm.startswith(p[:-1])) or normalize_scope(p) == norm) for p in pats)
 
 
 def list_memory_modules(
@@ -26,16 +189,11 @@ def list_memory_modules(
 ) -> dict[str, Any]:
     """List Core (`personal`), Project Scopes (`project:*`), and Topic Packs with mount status."""
     gov = load_governance(store)
-    scopes_filter = None
-    if allowed_scopes is not None and "*" not in set(allowed_scopes):
-        scopes_filter = [s for s in allowed_scopes if s != "*" and not s.endswith(":*")]
-    rows = store.list_memories(
-        scope=None,
-        scopes=scopes_filter,
-        include_suppressed=True,
-        include_forgotten=False,
-        limit=10_000,
-    )
+    pats = list(allowed_scopes) if allowed_scopes is not None else None
+    rows = [
+        r for r in store.list_memories(scope=None, include_suppressed=True, include_forgotten=False, limit=10_000)
+        if _scope_allowed(str(r.get("scope") or "personal"), pats)
+    ]
 
     by_scope: dict[str, list[dict[str, Any]]] = {}
     by_topic: dict[str, list[dict[str, Any]]] = {}
@@ -46,11 +204,13 @@ def list_memory_modules(
         if tp:
             by_topic.setdefault(tp, []).append(r)
 
-    # Also include unmounted scopes/topics that exist in governance policy even if 0 rows match
+    # Include unmounted scopes/topics from governance ONLY if permitted by allowed_scopes
     for sc_name in (gov.get("scopes") or {}).keys():
-        by_scope.setdefault(sc_name, [])
-    for tp_name in (gov.get("topics") or {}).keys():
-        by_topic.setdefault(tp_name, [])
+        if _scope_allowed(sc_name, pats):
+            by_scope.setdefault(sc_name, [])
+    if pats is None or "*" in pats:
+        for tp_name in (gov.get("topics") or {}).keys():
+            by_topic.setdefault(tp_name, [])
 
     def _summarize(name: str, items: list[dict[str, Any]], *, module_type: str, mounted: bool) -> dict[str, Any]:
         active = sum(1 for x in items if not x.get("suppressed"))
@@ -117,6 +277,8 @@ def apply_module_action(
 
     # Non-destructive mount / unmount via governance_policy_v2
     if act in ("unmount", "remount"):
+        if clean_scope and clean_topic:
+            raise ValueError("Specify either `scope` OR `topic` (not both) for unmount/remount")
         included = act == "remount"
         updates: dict[str, Any] = {}
         note = str(reason or ("Unmounted finished task module" if not included else ""))[:160]
@@ -184,4 +346,10 @@ def apply_module_action(
     }
 
 
-__all__ = ["MODULE_ACTIONS", "list_memory_modules", "apply_module_action"]
+__all__ = [
+    "MODULE_ACTIONS",
+    "reclassify_memory",
+    "promote_memory_to_global",
+    "list_memory_modules",
+    "apply_module_action",
+]

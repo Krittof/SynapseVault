@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 KINDS = ("persona", "user_profile", "episode", "transient")
 SOURCE_AUTHORITIES = ("human_verified", "code_observed", "doc_extracted", "agent_inferred")
@@ -47,6 +47,33 @@ def normalize_scope(scope: Any) -> str:
         return "personal"
     cleaned = validate_label(scope, "scope", max_len=MAX_SCOPE)
     return "personal" if cleaned == "default" else cleaned
+
+
+def build_scope_filter_sql(scopes: Iterable[str]) -> tuple[str, list[str]] | None:
+    """Build SQL filter clause for exact scopes and `prefix:*` wildcards (None = unrestricted, '1=0' = empty fail-closed)."""
+    exact: set[str] = set()
+    prefixes: set[str] = set()
+    for raw in scopes:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        s = raw.strip()
+        if s == "*":
+            return None
+        if s.endswith(":*") and len(s) > 2:
+            prefixes.add(s[:-1])
+        else:
+            exact.add(normalize_scope(s))
+    parts: list[str] = []
+    params: list[str] = []
+    if exact:
+        ordered = sorted(exact)
+        parts.append(f"scope IN ({','.join('?' for _ in ordered)})")
+        params.extend(ordered)
+    for pref in sorted(prefixes):
+        esc = pref.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        parts.append("scope LIKE ? ESCAPE '\\'")
+        params.append(esc)
+    return ("(" + " OR ".join(parts) + ")", params) if parts else ("1=0", [])
 
 
 def slugify_workspace(workspace: str | None) -> str:

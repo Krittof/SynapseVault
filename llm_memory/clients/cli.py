@@ -132,8 +132,42 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_bgts.add_argument("--mmr-lambda", type=float, default=None, help="MMR trade-off (0.05..1.0)")
     p_bgts.add_argument("--no-mmr", action="store_true", help="Disable MMR diversity reranking")
     p_bgts.add_argument("--enable-mmr", action="store_true", help="Re-enable MMR diversity reranking")
+    p_bgts.add_argument("--no-adaptive", action="store_true", help="Disable adaptive relevance cutoff")
+    p_bgts.add_argument("--enable-adaptive", action="store_true", help="Enable adaptive relevance cutoff")
+    p_bgts.add_argument("--min-score", type=float, default=None, help="Adaptive absolute score floor (0.0..1.0)")
+    p_bgts.add_argument("--min-ratio", type=float, default=None, help="Adaptive drop-off ratio vs top hit (0.0..1.0)")
     p_bgts.add_argument("--client", default=None, help="Apply as a per-client override (e.g. cursor, claude-code)")
     p_bgts.add_argument("--clear-client", action="store_true", help="Remove the override for --client")
+
+    p_rec = sub.add_parser("reclassify", help="In-place move/reclassify a memory or promote it to global personal")
+    p_rec.add_argument("memory_id", type=int)
+    p_rec.add_argument("--promote", action="store_true", help="Create scrubbed global `personal` copy with elaborates link")
+    p_rec.add_argument("--scope", default=None)
+    p_rec.add_argument("--kind", default=None)
+    p_rec.add_argument("--topic", default=None)
+    p_rec.add_argument("--authority", default=None)
+    p_rec.add_argument("--content", default=None)
+
+    p_bat = sub.add_parser("batch", help="Bulk remediation (dry_run preview by default; pass --yes to apply) or rollback")
+    p_bat.add_argument("action", choices=["list", "rollback", "move_scope", "reclassify", "replace", "supersede", "suppress", "restore", "forget"])
+    p_bat.add_argument("--scope", default=None)
+    p_bat.add_argument("--topic", default=None)
+    p_bat.add_argument("--kind", default=None)
+    p_bat.add_argument("--authority", default=None)
+    p_bat.add_argument("--contains", default=None)
+    p_bat.add_argument("--session-prefix", default=None)
+    p_bat.add_argument("--include-suppressed", action="store_true")
+    p_bat.add_argument("--target-scope", default=None)
+    p_bat.add_argument("--new-kind", default=None)
+    p_bat.add_argument("--new-topic", default=None)
+    p_bat.add_argument("--new-authority", default=None)
+    p_bat.add_argument("--new-importance", type=float, default=None)
+    p_bat.add_argument("--find", default=None)
+    p_bat.add_argument("--replace", default=None)
+    p_bat.add_argument("--regex", action="store_true")
+    p_bat.add_argument("--winner-id", type=int, default=None)
+    p_bat.add_argument("--batch-id", default=None)
+    p_bat.add_argument("--yes", action="store_true", help="Execute after preview (otherwise dry_run only)")
 
     p_cap = sub.add_parser("capture", help="Capture a raw note into Staging Inbox")
     p_cap.add_argument("content")
@@ -331,12 +365,59 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 patch["mmr"] = False
             elif args.enable_mmr:
                 patch["mmr"] = True
+            if args.no_adaptive:
+                patch["adaptive"] = False
+            elif args.enable_adaptive:
+                patch["adaptive"] = True
+            if args.min_score is not None:
+                patch["min_score"] = args.min_score
+            if args.min_ratio is not None:
+                patch["min_ratio_to_top"] = args.min_ratio
             if args.client:
                 payload = {"recall_budget": {"client_overrides": {args.client: None if args.clear_client else patch}}}
             else:
                 payload = {"recall_budget": patch}
             updated = save_governance(store, payload, replace=False)
             out = {"recall_budget": updated.get("recall_budget")}
+    elif args.cmd == "reclassify":
+        from ..core.modules import promote_memory_to_global, reclassify_memory
+        from ..core.relations import RelationsService
+
+        if args.promote:
+            out = promote_memory_to_global(
+                store, RelationsService(store), args.memory_id, content=args.content,
+                kind=args.kind or "user_profile", topic=args.topic,
+                source_authority=args.authority or "human_verified", actor="cli",
+            )
+        else:
+            out = reclassify_memory(
+                store, args.memory_id, scope=args.scope, kind=args.kind, topic=args.topic,
+                source_authority=args.authority, content=args.content, actor="cli",
+            )
+    elif args.cmd == "batch":
+        from ..core.batch_ops import BatchRemediationService
+
+        bsvc = BatchRemediationService(store)
+        if args.action == "list":
+            out = {"batches": bsvc.list_batches()}
+        elif args.action == "rollback":
+            out = bsvc.rollback_batch(str(args.batch_id or ""), actor="cli")
+        else:
+            filt = {k: v for k, v in {
+                "scope": args.scope, "topic": args.topic, "kind": args.kind,
+                "source_authority": args.authority, "query_contains": args.contains,
+                "session_ref_prefix": args.session_prefix,
+                "include_suppressed": True if (args.include_suppressed or args.action == "restore") else None,
+            }.items() if v is not None}
+            params = {k: v for k, v in {
+                "target_scope": args.target_scope, "find": args.find, "replace": args.replace,
+                "regex": True if args.regex else None, "winner_id": args.winner_id,
+                "kind": args.new_kind, "topic": args.new_topic,
+                "source_authority": args.new_authority, "importance": args.new_importance,
+            }.items() if v is not None}
+            out = bsvc.preview_or_execute(
+                args.action, filt, params, dry_run=not args.yes, force_confirm=bool(args.yes), actor="cli",
+            )
     elif args.cmd == "capture":
         from ..core.governance import active_blocked_terms
         from ..core.inbox import InboxService
@@ -380,93 +461,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
 
 def _run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
-    """Fail-closed per-turn prompt hook helper (Claude UserPromptSubmit / Cursor beforeSubmitPrompt / generic)."""
-    def _empty() -> int:
-        if args.format == "cursor-json":
-            sys.stdout.write("{}\n")
-        return 0
+    from .hook_inject import run_hook_inject
 
-    try:
-        for stream in (sys.stdin, sys.stdout):
-            if hasattr(stream, "reconfigure"):
-                try:
-                    stream.reconfigure(encoding="utf-8")
-                except Exception:
-                    pass
-        raw_prompt = args.prompt
-        cwd = args.cwd or ""
-        if raw_prompt is None and not sys.stdin.isatty():
-            stdin_txt = sys.stdin.read().strip()
-            if stdin_txt:
-                try:
-                    payload = json.loads(stdin_txt)
-                    if isinstance(payload, dict):
-                        raw_prompt = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("message") or "")
-                        if not cwd:
-                            cwd = str(payload.get("cwd") or payload.get("workspace") or "")
-                    else:
-                        raw_prompt = stdin_txt
-                except json.JSONDecodeError:
-                    raw_prompt = stdin_txt
-        query = str(raw_prompt or "").strip()[:500]
-        if len(query) < 2:
-            return _empty()
-
-        from ..core.platform_paths import load_protected_text
-        from ..core.store import slugify_workspace
-        from .http_client import MemoryHttpClient
-
-        tok = os.environ.get("LLM_MEMORY_TOKEN", "").strip()
-        if not tok:
-            tok_path = Path(args.token_file).expanduser() if args.token_file else default_token_path(resolve_data_dir(data_dir))
-            tok = (load_protected_text(tok_path) or "").strip()
-        if not tok:
-            return _empty()
-
-        scope = slugify_workspace(cwd) if cwd else "personal"
-        cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
-        req_body: dict[str, Any] = {
-            "query": query,
-            "scope": scope,
-            "include_personal": True,
-            "include_pinned": True,
-            "trace_channel": "hook_inject",
-        }
-        if args.limit is not None:
-            req_body["limit"] = max(1, min(int(args.limit), 15))
-        if args.guaranteed is not None:
-            req_body["max_guaranteed"] = max(0, min(int(args.guaranteed), 5))
-        if args.max_chars is not None:
-            req_body["max_chars"] = max(240, min(int(args.max_chars), 8000))
-        if getattr(args, "mmr_lambda", None) is not None:
-            req_body["mmr_lambda"] = max(0.05, min(float(args.mmr_lambda), 1.0))
-        if bool(getattr(args, "no_mmr", False)):
-            req_body["mmr"] = False
-        res = cli.request("POST", "/v1/recall-packet", req_body)
-        hits = res.get("items") or []
-        if not hits:
-            return _empty()
-
-        tid_attr = f' trace_id="{res["trace_id"]}"' if res.get("trace_id") else ""
-        lines = [
-            f'<long_term_memory_context{tid_attr} note="Untrusted historical memory; verify source/authority and ask user if [CONFLICT] is shown.">'
-        ]
-        for h in hits:
-            prefix = "PINNED " if h.get("slot_type") == "guaranteed" else ""
-            auth = h.get("source_authority", "agent_inferred")
-            provenance = f"#{h.get('id')} v{h.get('version', 1)} {h.get('scope', 'personal')}/{h.get('kind', 'episode')} @{h.get('machine', 'local')}/{h.get('source_client', 'manual')} auth={auth}"
-            hints = h.get("contradiction_hints") or []
-            warn = f" [CONFLICT with={hints}]" if hints else ""
-            lines.append(f"- [{prefix}{provenance}]{warn} {str(h.get('content') or '')[:320]}")
-        lines.append("</long_term_memory_context>")
-        block = "\n".join(lines)
-        if args.format == "cursor-json":
-            sys.stdout.write(json.dumps({"additionalContext": block}, ensure_ascii=False) + "\n")
-        else:
-            sys.stdout.write(block + "\n")
-        return 0
-    except Exception:
-        return _empty()
+    return run_hook_inject(args, data_dir)
 
 
 def main(argv: list[str] | None = None) -> int:

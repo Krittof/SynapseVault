@@ -15,19 +15,26 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const rCharsIn = el('input', { type: 'number', min: '240', max: '8000', step: '100', value: '1400', style: 'width:100px;' });
   const rLamIn = el('input', { type: 'number', min: '0.05', max: '1.0', step: '0.05', value: '0.72', style: 'width:84px;' });
   const rMmrChk = el('input', { type: 'checkbox', checked: true });
+  const rAdapChk = el('input', { type: 'checkbox', checked: true });
+  const rMinScoreIn = el('input', { type: 'number', min: '0.0', max: '1.0', step: '0.05', value: '0.25', style: 'width:84px;' });
+  const rMinRatioIn = el('input', { type: 'number', min: '0.0', max: '1.0', step: '0.05', value: '0.45', style: 'width:84px;' });
   const rClientIn = el('input', { type: 'text', placeholder: zh ? '留空=全局默认，或填 cursor / claude-code' : 'Blank = global, or e.g. cursor / claude-code', style: 'min-width:250px;' });
   const rOverridesBox = el('div', { style: 'margin-top:8px;' });
 
   const updateBudgetPreview = () => {
     const lim = Math.max(1, Math.min(15, Number(rLimitIn.value) || 4));
     const chs = Math.max(240, Math.min(8000, Number(rCharsIn.value) || 1400));
-    const estTokLo = Math.round(lim * 22);
+    const estTokLo = rAdapChk.checked ? 0 : Math.round(lim * 22);
     const estTokHi = Math.min(Math.round(chs / 2.6), lim * 55);
+    const modeTxt = rAdapChk.checked
+      ? (zh ? `弹性按需注入（0~${lim} 条，底线 ${rMinScoreIn.value} / 断崖比 ${rMinRatioIn.value}）` : `Adaptive (0-${lim} items, floor ${rMinScoreIn.value} / ratio ${rMinRatioIn.value})`)
+      : (zh ? `固定上限 ${lim} 条` : `Fixed up to ${lim} items`);
     rStatus.textContent = zh
-      ? `当前配置：每轮最多注入 ${lim} 条（含 ${rGuarIn.value} 条红线保障位），字符上限 ${chs}，预计消耗约 ${estTokLo}~${Math.max(estTokLo, estTokHi)} tokens/轮（即时生效，无需重启客户端）。`
-      : `Current budget: up to ${lim} memories/turn (${rGuarIn.value} pinned guardrail), max ${chs} chars (~${estTokLo}-${Math.max(estTokLo, estTokHi)} tokens/turn; takes effect immediately).`;
+      ? `当前配置：${modeTxt}，红线保障位 ${rGuarIn.value} 条，字符上限 ${chs}，预计 ${estTokLo}~${Math.max(estTokLo, estTokHi)} tokens/轮（即时生效）。`
+      : `Current budget: ${modeTxt}, ${rGuarIn.value} pinned slots, max ${chs} chars (~${estTokLo}-${Math.max(estTokLo, estTokHi)} tokens/turn).`;
   };
-  [rLimitIn, rGuarIn, rCharsIn, rLamIn].forEach((inp) => inp.addEventListener('input', updateBudgetPreview));
+  [rLimitIn, rGuarIn, rCharsIn, rLamIn, rMinScoreIn, rMinRatioIn].forEach((inp) => inp.addEventListener('input', updateBudgetPreview));
+  rAdapChk.addEventListener('change', updateBudgetPreview);
 
   const applyPreset = (vals) => {
     rLimitIn.value = String(vals.limit);
@@ -35,13 +42,16 @@ export async function renderSettingsView(root, { refreshStatus }) {
     rCharsIn.value = String(vals.max_chars);
     rLamIn.value = String(vals.mmr_lambda);
     rMmrChk.checked = Boolean(vals.mmr);
+    rAdapChk.checked = vals.adaptive !== false;
+    rMinScoreIn.value = String(vals.min_score ?? 0.25);
+    rMinRatioIn.value = String(vals.min_ratio_to_top ?? 0.45);
     updateBudgetPreview();
   };
 
   let cachedPresets = {
-    lean: { limit: 3, max_guaranteed: 1, max_chars: 900, mmr: true, mmr_lambda: 0.65 },
-    balanced: { limit: 4, max_guaranteed: 1, max_chars: 1400, mmr: true, mmr_lambda: 0.72 },
-    deep: { limit: 8, max_guaranteed: 2, max_chars: 3200, mmr: true, mmr_lambda: 0.78 },
+    lean: { limit: 3, max_guaranteed: 1, max_chars: 900, mmr: true, mmr_lambda: 0.65, adaptive: true, min_score: 0.30, min_ratio_to_top: 0.50 },
+    balanced: { limit: 4, max_guaranteed: 1, max_chars: 1400, mmr: true, mmr_lambda: 0.72, adaptive: true, min_score: 0.25, min_ratio_to_top: 0.45 },
+    deep: { limit: 8, max_guaranteed: 2, max_chars: 3200, mmr: true, mmr_lambda: 0.78, adaptive: true, min_score: 0.20, min_ratio_to_top: 0.35 },
   };
 
   const loadBudget = async () => {
@@ -85,7 +95,10 @@ export async function renderSettingsView(root, { refreshStatus }) {
       el('label', { className: 'field' }, [zh ? '红线保障位 (0~5)' : 'Pinned Slots (0-5)', rGuarIn]),
       el('label', { className: 'field' }, [zh ? '字符上限 (240~8000)' : 'Max Chars (240-8000)', rCharsIn]),
       el('label', { className: 'field' }, [zh ? 'MMR λ (0.05~1.0)' : 'MMR Lambda', rLamIn]),
+      el('label', { className: 'field' }, [zh ? '最低相关分 (0~1)' : 'Min Score', rMinScoreIn]),
+      el('label', { className: 'field' }, [zh ? '相对断崖比 (0~1)' : 'Drop-off Ratio', rMinRatioIn]),
       el('label', { className: 'row', style: 'cursor:pointer;margin-top:18px;' }, [rMmrChk, zh ? '开启 MMR 去冗余' : 'Enable MMR']),
+      el('label', { className: 'row', style: 'cursor:pointer;margin-top:18px;' }, [rAdapChk, zh ? '自适应弹性截断' : 'Adaptive Cutoff']),
     ]),
     el('div', { className: 'row', style: 'flex-wrap:wrap;gap:10px;' }, [
       rClientIn,
@@ -100,6 +113,9 @@ export async function renderSettingsView(root, { refreshStatus }) {
               max_chars: Number(rCharsIn.value) || 1400,
               mmr: rMmrChk.checked,
               mmr_lambda: Number(rLamIn.value) || 0.72,
+              adaptive: rAdapChk.checked,
+              min_score: rMinScoreIn.value.trim() === '' ? 0.25 : Number(rMinScoreIn.value),
+              min_ratio_to_top: rMinRatioIn.value.trim() === '' ? 0.45 : Number(rMinRatioIn.value),
             };
             const cname = rClientIn.value.trim();
             const payload = cname ? { client_overrides: { [cname]: cfg } } : cfg;
@@ -238,6 +254,10 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const llmUrlIn = el('input', { type: 'text', placeholder: 'https://api.deepseek.com/v1/chat/completions' });
   const llmModelIn = el('input', { type: 'text', placeholder: 'deepseek-chat / gpt-4o-mini / qwen2.5' });
   const llmKeyIn = el('input', { type: 'password', placeholder: zh ? '整理模型 API Key（加密存储，永不回显）' : 'Curator LLM API Key (write-only)' });
+  const promoteModeSel = el('select', {}, [
+    el('option', { value: 'auto', text: zh ? 'auto · 通用经验自动升格到全局 personal（带防泄漏护栏）' : 'auto · Auto-promote generic lessons to personal (leak-guarded)' }),
+    el('option', { value: 'confirm', text: zh ? 'confirm · 拟升格条目先入 personal 收件箱待人工确认' : 'confirm · Stage promotions into personal inbox for review' }),
+  ]);
   const aStatus = el('p', { className: 'muted', style: 'margin:4px 0 10px;' });
 
   const loadAutomation = async () => {
@@ -249,6 +269,7 @@ export async function renderSettingsView(root, { refreshStatus }) {
       curateIntIn.value = String(cfg.curate_interval_s || 120);
       llmUrlIn.value = cfg.llm_url || '';
       llmModelIn.value = cfg.llm_model || '';
+      promoteModeSel.value = cfg.auto_promote_mode || 'auto';
       const st = cfg.status || {};
       const parts = [
         zh ? `后台线程：${cfg.worker_running ? '运行中' : '休眠（零开销）'}` : `Worker: ${cfg.worker_running ? 'running' : 'idle'}`,
@@ -296,6 +317,7 @@ export async function renderSettingsView(root, { refreshStatus }) {
         el('label', { className: 'field' }, [zh ? '整理模型 API 地址 (/v1/chat/completions)' : 'Chat Completions Endpoint URL', llmUrlIn]),
         el('label', { className: 'field' }, [zh ? '模型名称 (Model)' : 'Model Name', llmModelIn]),
         el('label', { className: 'field' }, [zh ? 'API Key（加密保存，永不回显）' : 'API Key (write-only)', llmKeyIn]),
+        el('label', { className: 'field' }, [zh ? '全局自动升格模式' : 'Global Auto-Promote Mode', promoteModeSel]),
       ]),
     ]),
     el('div', { className: 'row' }, [
@@ -311,6 +333,7 @@ export async function renderSettingsView(root, { refreshStatus }) {
               curate_interval_s: Number(curateIntIn.value || 120),
               llm_url: llmUrlIn.value.trim(),
               llm_model: llmModelIn.value.trim(),
+              auto_promote_mode: promoteModeSel.value,
             };
             if (llmKeyIn.value.trim()) payload.llm_api_key = llmKeyIn.value.trim();
             await state.api.request('PUT', '/v1/config/automation', payload);

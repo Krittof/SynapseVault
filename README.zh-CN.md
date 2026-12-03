@@ -136,8 +136,12 @@ flowchart TD
 
 - **全 Agent 支持三种接入模式（自由选择）**：
   - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位、`auth=<来源权威度>` 溯源标签与 `[CONFLICT with=...]` 冲突提示。
-  - **方式 B（标准 MCP 工具 · 18 工具）**：纯标准库 MCP stdio 服务，除读写/整理/关联/向量工具外，覆盖 **3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）、**`memory_traces`** 审计、**`memory_pin`** 红线与 **`memory_module`** 模块化记忆包管理。
+  - **方式 B（标准 MCP 工具 · 20 工具）**：纯标准库 MCP stdio 服务，覆盖读写/整理/关联/向量、**3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）、**`memory_traces`** 审计、**`memory_pin`** 红线、**`memory_module`** 模块包、**`memory_reclassify`** 重分类/晋升与 **`memory_batch`** 批量纠错回滚。
   - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具与渐进深挖能力。
+- **全自动全局升格、大规模批量纠错与自适应弹性注入（`v1.3.0`）**：
+  - **自动语义分流 + 防泄漏护栏**：后台 LLM Auto-Curator 自动把通用跨项目技巧与日常习惯升格进 `personal`（强制 `pinned=False`），并用确定性正则护栏拦截任何夹带项目 slug、本地路径或内网 IP/域名的记忆扣回 `project:<slug>`（支持 `auto`/`confirm` 双模式，全批次可回滚）。
+  - **单条原地重分类/晋升 & 两阶段批量纠错**：支持原地修改 `scope`/`kind`、一键去敏晋升全局 `personal`，以及按筛选条件/多选框批量 `move_scope` / `reclassify` / `replace` / `supersede` / `suppress` / `restore` / `forget`，强制 `dry_run` 预览 + `confirm_token` 确认 + 事务级一键 `rollback_batch`。
+  - **自适应弹性注入截断**：双门限相关性断崖截断（`min_score` + `min_ratio_to_top`），无相关记忆自动注 `0` 条、单点问题只注 `1` 条、复杂多事实自动展开至上限（`pinned` 红线与 `contradicts` 冲突对豁免）。
 - **4 级来源权威度与冲突保护召回（`v1.2.0`）**：针对“代码实测 A → 人工口头 B → 业务文档 C”等多源真相冲突，按 `human_verified（人工确认）> code_observed（代码实测）> doc_extracted（文档摘录）> agent_inferred（Agent 推断）` 温柔加权；对已被活跃 `supersedes` 边取代的旧记忆自动双时态折叠（历史时间点 `as_of` 仍可回溯）；对已确认 `contradicts` 冲突对**豁免 MMR 去重误杀**并打 `[CONFLICT]` 提示，迫使模型向人核实而非自作主张选错。
 - **模块化记忆包：核心记忆 vs 项目/客户模块一键卸挂（`v1.2.0`）**：将常驻核心记忆（`personal`）与具体项目/客户包（`project:<slug>` / `#topic`）清晰拆分；客户任务完成后，在 WebUI「动态主题」页、CLI（`synapsevault module unmount --scope project:client-x`）或 MCP 一键**「解除挂载」**即可立刻退出后续注入（零删数据、随时一键恢复），也支持整包归档或永久遗忘（内置防误删保护，禁止整包永久删除核心 `personal`）。
 - **可自定义记忆注入预算（省流 / 均衡 / 深度 / 自定义）**：支持在 WebUI 设置页、HTTP `/v1/config/recall-budget` 或 CLI（`synapsevault budget set --preset deep --client claude-code`）动态调整注入条数（`1~15` 条）、红线保障位（`0~5` 条）、字符上限（`240~8000` 字）与 MMR `λ`，支持全局默认 + 单客户端独立覆盖，改完即时生效无需重启客户端。

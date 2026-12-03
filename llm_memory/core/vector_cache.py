@@ -224,7 +224,9 @@ class VectorCacheStore:
             fp = str(top_fp["fingerprint"])
             placeholders = ",".join("?" for _ in ids)
             rows = conn.execute(
-                f"SELECT memory_id, dim, vector FROM embedding_cache WHERE fingerprint=? AND memory_id IN ({placeholders})",
+                f"SELECT e.memory_id, e.dim, e.vector FROM embedding_cache e "
+                f"JOIN memories m ON m.id = e.memory_id AND m.version = e.content_version "
+                f"WHERE e.fingerprint=? AND e.memory_id IN ({placeholders})",
                 [fp, *ids],
             ).fetchall()
         out: dict[int, array] = {}

@@ -19,33 +19,21 @@ import threading
 import time
 from typing import Any, Callable
 
-from .governance import is_record_included, load_governance
+from .batch_ops import record_external_batch
+from .curation_rules import (
+    AUTO_PROMOTE_MODES,
+    CURATOR_SYSTEM_PROMPT,
+    make_curate_batch_id,
+    parse_json_object as _parse_json_object,
+    sanitize_curated_batch,
+)
+from .governance import active_blocked_terms, is_record_included, load_governance
 from .inbox import InboxService
 from .platform_paths import CONFIG_VERSION, load_protected_bytes, save_protected_bytes
+from .policy import assert_content_safe
 from .store import KINDS, MemoryStore
 
-_JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-_CURATOR_SYSTEM_PROMPT = """You are a precise long-term memory curator for an AI coding assistant.
-Given raw user chat excerpts from a staging inbox, distill ONLY durable, high-value memories
-(user preferences, stable personal facts, project architecture decisions, environment conventions,
-or resolved debugging conclusions). Skip transient chitchat, greetings, raw stack traces, or
-temporary one-off commands.
-
-Return ONLY valid JSON with this exact schema:
-{
-  "memories": [
-    {
-      "content": "Concise, self-contained factual statement (max 400 chars)",
-      "kind": "user_profile" | "episode" | "transient",
-      "topic": "short-topic-slug",
-      "search_terms": ["bilingual", "keywords", "中英检索词"]
-    }
-  ],
-  "skip_inbox_ids": [123]
-}
-Never invent facts not present in the inbox. Never include API keys, passwords, or tokens."""
 
 
 def _automation_config_path(db_path: Path) -> Path:
@@ -66,6 +54,7 @@ def default_automation_config() -> dict[str, Any]:
         "llm_api_key": "",
         "llm_timeout_s": 30.0,
         "curate_interval_s": 120,
+        "auto_promote_mode": "auto",
     }
 
 
@@ -109,6 +98,8 @@ def load_automation_config(db_path: Path) -> dict[str, Any]:
         if isinstance(parsed.get("watch_agents"), list):
             cfg["watch_agents"] = [str(x).strip().lower() for x in parsed["watch_agents"] if str(x).strip()][:20]
         cfg["extra_scan_roots"] = _normalize_roots(parsed.get("extra_scan_roots"))
+        apm = str(parsed.get("auto_promote_mode") or "auto").strip().lower()
+        cfg["auto_promote_mode"] = apm if apm in AUTO_PROMOTE_MODES else "auto"
         cfg["config_version"] = CONFIG_VERSION
         return cfg
     except Exception:
@@ -128,6 +119,14 @@ def _normalize_chat_url(raw_url: str) -> str:
     url = str(raw_url or "").strip().rstrip("/")
     if not url:
         return ""
+    import urllib.parse
+
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("llm_url must use http:// (loopback only) or https://")
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "http" and host not in _LOCAL_HOSTS:
+        raise ValueError("Plain http:// llm_url is restricted to loopback hosts; use https:// for remote APIs")
     if url.endswith("/chat/completions"):
         return url
     if url.endswith("/v1"):
@@ -187,21 +186,6 @@ def _call_chat_completions(
     return str(msg.get("content") or "").strip()
 
 
-def _parse_json_object(raw_text: str) -> dict[str, Any]:
-    txt = str(raw_text or "").strip()
-    m = _JSON_FENCE_RE.search(txt)
-    if m:
-        txt = m.group(1).strip()
-    start = txt.find("{")
-    end = txt.rfind("}")
-    if start != -1 and end > start:
-        txt = txt[start : end + 1]
-    obj = json.loads(txt)
-    if not isinstance(obj, dict):
-        raise ValueError("LLM output must be a JSON object")
-    return obj
-
-
 def _iso_now() -> str:
     return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -254,6 +238,7 @@ class AutomationManager:
                 "llm_timeout_s": float(c.get("llm_timeout_s", 30.0)),
                 "has_llm_api_key": bool(c.get("llm_api_key")),
                 "curate_interval_s": int(c.get("curate_interval_s", 120)),
+                "auto_promote_mode": str(c.get("auto_promote_mode") or "auto"),
                 "worker_running": bool(self._thread is not None and self._thread.is_alive()),
                 "status": dict(self._status),
             }
@@ -266,7 +251,10 @@ class AutomationManager:
                     new_cfg[k] = bool(patch[k])
             for k in ("llm_url", "llm_model"):
                 if k in patch and patch[k] is not None:
-                    new_cfg[k] = str(patch[k]).strip()
+                    val = str(patch[k]).strip()
+                    if k == "llm_url" and val:
+                        _normalize_chat_url(val)
+                    new_cfg[k] = val
             if "watch_interval_s" in patch and patch["watch_interval_s"] is not None:
                 new_cfg["watch_interval_s"] = max(15, min(int(patch["watch_interval_s"]), 3600))
             if "curate_interval_s" in patch and patch["curate_interval_s"] is not None:
@@ -277,6 +265,11 @@ class AutomationManager:
                 new_cfg["watch_agents"] = [str(x).strip().lower() for x in patch["watch_agents"] if str(x).strip()][:20]
             if "extra_scan_roots" in patch:
                 new_cfg["extra_scan_roots"] = _normalize_roots(patch["extra_scan_roots"])
+            if "auto_promote_mode" in patch and patch["auto_promote_mode"] is not None:
+                apm = str(patch["auto_promote_mode"]).strip().lower()
+                if apm not in AUTO_PROMOTE_MODES:
+                    raise ValueError(f"auto_promote_mode must be one of {AUTO_PROMOTE_MODES}")
+                new_cfg["auto_promote_mode"] = apm
             if patch.get("clear_llm_api_key"):
                 new_cfg["llm_api_key"] = ""
             elif "llm_api_key" in patch and patch["llm_api_key"]:
@@ -290,8 +283,9 @@ class AutomationManager:
     def _ensure_worker_state(self) -> None:
         want = bool(self._cfg.get("auto_watch_enabled") or self._cfg.get("llm_curate_enabled"))
         if want and (self._thread is None or not self._thread.is_alive()):
-            self._stop_event.clear()
-            self._thread = threading.Thread(target=self._loop, name="llm-memory-automation", daemon=True)
+            self._stop_event = threading.Event()
+            ev = self._stop_event
+            self._thread = threading.Thread(target=self._loop, args=(ev,), name="llm-memory-automation", daemon=True)
             self._thread.start()
         elif not want and self._thread is not None:
             self._stop_event.set()
@@ -304,8 +298,8 @@ class AutomationManager:
         if t is not None and t.is_alive():
             t.join(timeout=2.0)
 
-    def _loop(self) -> None:
-        while not self._stop_event.wait(5.0):
+    def _loop(self, stop_ev: threading.Event) -> None:
+        while not stop_ev.wait(5.0):
             now = time.monotonic()
             with self._lock:
                 watch_on = bool(self._cfg.get("auto_watch_enabled"))
@@ -403,6 +397,7 @@ class AutomationManager:
             model = str(self._cfg.get("llm_model") or "").strip()
             api_key = str(self._cfg.get("llm_api_key") or "")
             timeout_s = float(self._cfg.get("llm_timeout_s") or 30.0)
+            promote_mode = str(self._cfg.get("auto_promote_mode") or "auto")
         if not url:
             raise ValueError("llm_url must be configured before running LLM auto-curation")
 
@@ -412,81 +407,109 @@ class AutomationManager:
         else:
             with self.store.db.read() as conn:
                 rows = conn.execute(
-                    "SELECT DISTINCT scope FROM inbox_events WHERE status='pending' ORDER BY scope LIMIT 3"
+                    "SELECT DISTINCT scope FROM inbox_events WHERE status='pending' ORDER BY scope LIMIT 50"
                 ).fetchall()
                 scopes = [str(r["scope"]) for r in rows]
 
-        total_created = 0
-        total_consolidated = 0
-        total_skipped = 0
+        total_created = total_consolidated = total_skipped = 0
+        total_promoted = total_staged = total_demoted = total_relations = 0
+        batch_ids: list[str] = []
         processed_scopes: list[str] = []
 
         for sc in scopes:
-            packet = self.inbox.pull(scope=sc, inbox_limit=max(1, min(int(max_items), 30)), claim=True)
+            if not scope and len(processed_scopes) >= 3:
+                break
+            packet = self.inbox.pull(
+                scope=sc, inbox_limit=max(1, min(int(max_items), 30)),
+                claim=True, exclude_staged_promotions=True,
+            )
             events = packet.get("inbox_events") or []
             if not events:
                 continue
-            existing = self.store.list_memories(scope=sc, limit=15)
-            user_prompt = json.dumps(
-                {
-                    "scope": sc,
-                    "existing_topics": packet.get("existing_topics") or [],
-                    "existing_memories": [{"id": m["id"], "content": m["content"][:220]} for m in existing[:15]],
-                    "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in events],
-                },
-                ensure_ascii=False,
-            )
-            raw_reply = _call_chat_completions(
-                url=url,
-                model=model,
-                api_key=api_key,
-                messages=[
-                    {"role": "system", "content": _CURATOR_SYSTEM_PROMPT},
-                    {"role": "user", "content": user_prompt},
-                ],
-                timeout_s=timeout_s,
-                max_tokens=1400,
-            )
-            parsed = _parse_json_object(raw_reply)
             all_ids = [int(e["id"]) for e in events]
-            skip_set = {int(i) for i in (parsed.get("skip_inbox_ids") or []) if int(i) in all_ids}
-            skip_set.update(int(i) for i in (packet.get("blocked_inbox_ids") or []))
-            keep_ids = [i for i in all_ids if i not in skip_set]
-            clean_mems: list[dict[str, Any]] = []
-            for m in parsed.get("memories") or []:
-                if not isinstance(m, dict):
-                    continue
-                content = str(m.get("content") or "").strip()
-                if not content:
-                    continue
-                kind = str(m.get("kind") or "episode").strip()
-                if kind not in KINDS:
-                    kind = "episode"
-                terms = m.get("search_terms") if isinstance(m.get("search_terms"), list) else []
-                clean_mems.append({
-                    "content": content[:1200],
-                    "kind": kind,
-                    "topic": str(m.get("topic") or "").strip()[:80],
-                    "search_terms": [str(x).strip() for x in terms if str(x).strip()][:12],
-                })
-            # If LLM extracted 0 memories, mark pulled events as skipped so inbox doesn't stall
-            if not clean_mems and keep_ids:
-                skip_set.update(keep_ids)
-                keep_ids = []
-
-            commit_res = self.inbox.commit(
-                {
-                    "claim_token": packet.get("claim_token"),
-                    "memories": clean_mems,
-                    "inbox_ids": keep_ids,
-                    "skip_inbox_ids": sorted(skip_set),
-                },
-                default_scope=sc,
-                actor="llm-auto-curator",
-            )
-            total_created += len(commit_res.get("created_ids") or [])
+            claim_tok = packet.get("claim_token")
+            try:
+                existing = self.store.list_memories(scope=sc, limit=15)
+                existing_personal = self.store.list_memories(scope="personal", limit=10) if sc != "personal" else []
+                context_mems = [*existing[:15], *existing_personal[:10]]
+                allowed_existing_ids = {int(m["id"]) for m in context_mems}
+                hv_ids = {int(m["id"]) for m in context_mems if m.get("source_authority") == "human_verified"}
+                ex_scopes = {int(m["id"]): str(m["scope"]) for m in context_mems}
+                user_prompt = json.dumps(
+                    {
+                        "scope": sc,
+                        "existing_topics": packet.get("existing_topics") or [],
+                        "existing_memories": [
+                            {"id": m["id"], "scope": m["scope"], "authority": m.get("source_authority"), "content": m["content"][:220]}
+                            for m in context_mems
+                        ],
+                        "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in events],
+                    },
+                    ensure_ascii=False,
+                )
+                raw_reply = _call_chat_completions(
+                    url=url, model=model, api_key=api_key,
+                    messages=[
+                        {"role": "system", "content": CURATOR_SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    timeout_s=timeout_s, max_tokens=1600,
+                )
+                parsed = _parse_json_object(raw_reply)
+                raw_skips = parsed.get("skip_inbox_ids") if isinstance(parsed.get("skip_inbox_ids"), list) else []
+                skip_set = {i for i in raw_skips if type(i) is int and i in all_ids}
+                skip_set.update(int(i) for i in (packet.get("blocked_inbox_ids") or []))
+                keep_ids = [i for i in all_ids if i not in skip_set]
+                batch_id = make_curate_batch_id()
+                sanitized = sanitize_curated_batch(
+                    parsed, current_scope=sc, batch_id=batch_id, auto_promote_mode=promote_mode,
+                    allowed_existing_ids=allowed_existing_ids, human_verified_ids=hv_ids, existing_scopes=ex_scopes,
+                )
+                clean_mems, staged_promos, clean_rels = sanitized["memories"], sanitized["staged_promotions"], sanitized["relations"]
+                if not clean_mems and not staged_promos and keep_ids:
+                    skip_set.update(keep_ids)
+                    keep_ids = []
+                blocked_terms = active_blocked_terms(self.store)
+                for sp in staged_promos:
+                    assert_content_safe(sp["content"], sp.get("search_terms"), blocked_terms=blocked_terms)
+                    self.inbox.enqueue(
+                        sp["content"], scope="personal", source_client="llm-auto-curator", machine="local",
+                        session_ref=f"staged_promo:{sc}"[:120],
+                        metadata={
+                            "requires_human_confirm": True, "promoted_from": sp.get("promoted_from", sc),
+                            "suggested_kind": sp["kind"], "topic": sp["topic"],
+                            "source_authority": sp["source_authority"], "search_terms": sp.get("search_terms") or [],
+                        },
+                    )
+                    total_staged += 1
+                commit_res = self.inbox.commit(
+                    {
+                        "claim_token": claim_tok, "memories": clean_mems, "relations": clean_rels,
+                        "inbox_ids": keep_ids, "skip_inbox_ids": sorted(skip_set),
+                    },
+                    default_scope=sc, actor="llm-auto-curator",
+                )
+            except Exception:
+                # Never strand claimed inbox events on LLM timeout/parse/staging failure
+                try:
+                    self.inbox.mark_events(all_ids, "pending", claim_token=claim_tok)
+                except Exception:
+                    pass
+                raise
+            created_ids = [int(x) for x in (commit_res.get("created_ids") or [])]
+            if created_ids:
+                record_external_batch(
+                    self.store, batch_id=batch_id, action="auto_curate", actor="llm-auto-curator",
+                    after_ids=created_ids, filter_dict={"scope": sc},
+                    params={"promote_mode": promote_mode, "promoted_auto": sanitized["promoted_auto"], "demoted_leaks": sanitized["demoted_leaks"]},
+                )
+                batch_ids.append(batch_id)
+            total_created += len(created_ids)
             total_consolidated += int(commit_res.get("inbox_consolidated") or 0)
             total_skipped += int(commit_res.get("inbox_skipped") or 0)
+            total_promoted += int(sanitized["promoted_auto"])
+            total_demoted += int(sanitized["demoted_leaks"])
+            total_relations += int(commit_res.get("relations_added") or 0)
             processed_scopes.append(sc)
 
         if total_created > 0 and self._on_committed is not None:
@@ -498,6 +521,11 @@ class AutomationManager:
         res = {
             "scopes": processed_scopes,
             "created_memories": total_created,
+            "promoted_to_personal": total_promoted,
+            "staged_promotions": total_staged,
+            "demoted_leaks": total_demoted,
+            "relations_added": total_relations,
+            "batch_ids": batch_ids,
             "consolidated": total_consolidated,
             "skipped": total_skipped,
         }

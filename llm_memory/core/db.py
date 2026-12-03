@@ -16,7 +16,7 @@ import threading
 import uuid
 from typing import Callable
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _V2_DDL: tuple[str, ...] = (
     """
@@ -270,12 +270,34 @@ def _migrate_to_v4(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 4")
 
 
+def _migrate_to_v5(conn: sqlite3.Connection) -> None:
+    """Apply additive v5 schema upgrade: batch_audit_log table for bulk remediation & rollback."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS batch_audit_log (
+            batch_id       TEXT PRIMARY KEY,
+            action         TEXT NOT NULL,
+            actor          TEXT NOT NULL DEFAULT 'admin',
+            filter_json    TEXT NOT NULL DEFAULT '{}',
+            params_json    TEXT NOT NULL DEFAULT '{}',
+            before_state   TEXT NOT NULL DEFAULT '[]',
+            after_ids      TEXT NOT NULL DEFAULT '[]',
+            created_at     TEXT NOT NULL,
+            rolled_back_at TEXT
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_batch_audit_created ON batch_audit_log(created_at DESC)")
+    conn.execute("PRAGMA user_version = 5")
+
+
 # Ordered incremental schema migrations: (target_version, migration_fn)
-# Future Track 2 / v5 upgrades simply append (5, _migrate_to_v5), etc.
+# Future Track 2 / v6 upgrades simply append (6, _migrate_to_v6), etc.
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_to_v2),
     (3, _migrate_to_v3),
     (4, _migrate_to_v4),
+    (5, _migrate_to_v5),
 )
 
 

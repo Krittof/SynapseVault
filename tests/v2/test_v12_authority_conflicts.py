@@ -249,10 +249,10 @@ class TestV12AuthorityConflictsAndModules(unittest.TestCase):
             backend = DaemonMCPBackend(origin, admin_tok)
             handler = MCPStdioHandler(backend)
 
-            # tools/list should expose 18 tools including memory_pin & memory_module
+            # tools/list should expose 20 tools including memory_pin, memory_module, memory_reclassify & memory_batch
             tlist = handler.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
             tool_names = [t["name"] for t in tlist["result"]["tools"]]
-            self.assertEqual(len(tool_names), 18)
+            self.assertEqual(len(tool_names), 20)
             self.assertIn("memory_pin", tool_names)
             self.assertIn("memory_module", tool_names)
 

@@ -1,8 +1,8 @@
-# SynapseVault Full User & Operations Manual (v1.2.0)
+# SynapseVault Full User & Operations Manual (v1.3.0)
 
 [简体中文版](USER_MANUAL.zh-CN.md) | [Beginner Quick-Start Guide](BEGINNER_GUIDE.md) | [Back to README](../README.md)
 
-This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.2.0**, including where the management UIs live and how to open them, every CLI subcommand, all 18 MCP tools, 4-tier source authority & conflict-safe recall, modular project/topic memory packs, customizable recall budgets, post-mortem recall trace audits, and encrypted hot backups.
+This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.3.0**, including management UI locations, CLI subcommands, all 20 MCP tools, full-auto global promotion & leak guardrails, single-item reclassify/promote & two-phase bulk remediation with rollback, adaptive dynamic cutoff injection, 4-tier source authority, modular project/topic packs, and encrypted hot backups.
 
 ---
 
@@ -161,7 +161,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. Complete 18-Tool MCP Reference
+## 4. Complete 20-Tool MCP Reference
 
 | Category | Tool Name | Purpose | Min Role |
 | :--- | :--- | :--- | :--- |
@@ -179,6 +179,8 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_correct` | Update an active memory with CAS optimistic version lock + revision log | `admin` |
 | | `memory_pin` | Pin/unpin a guardrail slot or update `importance` / `source_authority` | `admin` |
 | | `memory_module` | List Core vs Project/Topic packs, or `unmount`/`remount`/`suppress`/`restore`/`forget` | `reader` (list) / `admin` (write) |
+| | `memory_reclassify` | In-place move/reclassify (`scope`/`kind`/`topic`/`authority`) or promote to global `personal` | `admin` |
+| | `memory_batch` | Two-phase bulk remediation (`dry_run` → `confirm_token`), list batches, or 1-click rollback | `admin` |
 | | `memory_suppress` | Soft-suspend (`suppress`) or restore (`restore`) a memory | `admin` |
 | | `memory_forget` | Permanently forget a memory and write an anti-resurrection tombstone | `admin` |
 | **Vector Sync** | `memory_vectors_missing` | List active memories missing vectors for a logical fingerprint | `curator` |

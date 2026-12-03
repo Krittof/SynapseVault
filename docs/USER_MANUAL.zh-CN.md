@@ -1,8 +1,8 @@
-# SynapseVault 完整操作手册（v1.2.0）
+# SynapseVault 完整操作手册（v1.3.0）
 
 [English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
 
-本手册涵盖 **SynapseVault（突触记忆库）v1.2.0** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、18 个 MCP 工具、4 级来源权威度与冲突保护、模块化记忆包卸挂、自定义注入预算、召回审计排错与加密备份恢复流程。
+本手册涵盖 **SynapseVault（突触记忆库）v1.3.0** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、20 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、自适应弹性注入、4 级来源权威度与冲突保护、模块化记忆包卸挂与加密备份恢复流程。
 
 ---
 
@@ -162,7 +162,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. 18 个标准 MCP 工具速查
+## 4. 20 个标准 MCP 工具速查
 
 | 分类 | 工具名 | 用途 | 最低角色要求 |
 | :--- | :--- | :--- | :--- |
@@ -180,6 +180,8 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_correct` | 带 CAS 乐观锁版本号修订记忆并写入 `memory_revisions` | `admin` |
 | | `memory_pin` | 置顶/取消红线保障位，或更新 `importance` / `source_authority` | `admin` |
 | | `memory_module` | 列出核心 vs 项目/主题模块，或一键 `unmount`/`remount`/`suppress`/`restore`/`forget` | `reader`（list）/`admin`（写） |
+| | `memory_reclassify` | 原地迁移/重分类（`scope`/`kind`/`topic`/`authority`）或一键去敏晋升全局 `personal` | `admin` |
+| | `memory_batch` | 两阶段大规模批量纠错（`dry_run` → `confirm_token`）、查批次与按 `batch_id` 一键回滚 | `admin` |
 | | `memory_suppress` | 软抑制（`suppress`）或恢复（`restore`）单条记忆 | `admin` |
 | | `memory_forget` | 永久遗忘并写入防复活墓碑（`curator` 调此工具返回 403） | `admin` |
 | **向量同步** | `memory_vectors_missing` | 列出某逻辑指纹下缺失向量的活跃记忆 | `curator` |

@@ -133,6 +133,8 @@ def protect_conflict_pairs(
     # Preserve order of initial selected items while checking their conflict partners
     for item in list(out):
         mid = int(item["id"])
+        if mid not in present:
+            continue
         partners = sorted(conflict_map.get(mid, ()))
         if not partners:
             continue
@@ -190,6 +192,70 @@ def annotate_conflicts(items: list[dict[str, Any]], conflict_map: dict[int, set[
             continue
         merged = sorted(set(int(x) for x in (it.get("contradiction_hints") or [])) | set(graph_hits))
         it["contradiction_hints"] = merged
+
+
+def apply_adaptive_cutoff(
+    items: list[dict[str, Any]],
+    *,
+    adaptive: bool = True,
+    min_score: float = 0.25,
+    min_ratio_to_top: float = 0.45,
+    tier: str = "tier0_lexical_maxsim",
+    min_cosine: float = 0.42,
+) -> tuple[list[dict[str, Any]], set[int]]:
+    """Dynamically prune low-relevance tail items instead of rigidly padding to `limit`.
+
+    Dual-gate cutoff:
+      1. Absolute noise floor: drops weak coincidental matches so zero-relevance queries
+         inject 0 dynamic items.
+      2. Relative drop-off ratio: keeps items with normalized relevance >= `min_ratio_to_top`
+         (using per-channel normalized cosine/lexical scores in Tier 1 Hybrid RRF so RRF
+         rank compression never distorts the cutoff).
+    Guaranteed (`pinned`) slots are ALWAYS preserved; confirmed `contradicts` pairs are
+    restored by `protect_conflict_pairs` right after.
+    """
+    if not adaptive or not items:
+        return items, set()
+
+    guaranteed = [it for it in items if it.get("slot_type") == "guaranteed"]
+    dynamic = [it for it in items if it.get("slot_type") != "guaranteed"]
+    if not dynamic:
+        return guaranteed, set()
+
+    is_hybrid = tier == "tier1_hybrid_rrf"
+    top_score = max(float(it.get("score") or 0.0) for it in dynamic)
+    if top_score <= 0.0:
+        return guaranteed, {int(it["id"]) for it in dynamic}
+
+    top_cos = max((float(it.get("cosine") or 0.0) for it in dynamic), default=0.0)
+    top_lex = max((float(it.get("lexical_score") or 0.0) for it in dynamic if it.get("lexical_score") is not None), default=0.0)
+
+    kept: list[dict[str, Any]] = list(guaranteed)
+    dropped_ids: set[int] = set()
+
+    for it in dynamic:
+        sc = float(it.get("score") or 0.0)
+        if is_hybrid:
+            raw_cos = float(it.get("cosine") or 0.0)
+            has_lex = it.get("lexical_score") is not None
+            lscore = float(it.get("lexical_score") or 0.0)
+            maxsim = float(it.get("clause_maxsim") or 0.0)
+            lex_ok = has_lex and (lscore >= min_score if min_score > 0 else lscore > 0.0) and (maxsim >= min_score * 0.65)
+            passes_abs = (raw_cos >= min_cosine) or lex_ok
+            rel_cos = (raw_cos / top_cos) if top_cos > 0.0 else 0.0
+            rel_lex = (lscore / top_lex) if (lex_ok and top_lex > 0.0) else 0.0
+            rel_ratio = max(rel_cos, rel_lex) if (top_cos > 0.0 or top_lex > 0.0) else (sc / top_score)
+            passes_rel = rel_ratio >= min_ratio_to_top
+        else:
+            maxsim = float(it.get("clause_maxsim") or 0.0)
+            passes_abs = (sc >= min_score) and (maxsim >= min_score * 0.65)
+            passes_rel = sc >= (top_score * min_ratio_to_top)
+
+        if passes_abs and passes_rel:
+            kept.append(it)
+        else:
+            dropped_ids.add(int(it["id"]))
+    return kept, dropped_ids
 
 
 def format_recall_line(
@@ -277,6 +343,7 @@ __all__ = [
     "build_conflict_map",
     "protect_conflict_pairs",
     "annotate_conflicts",
+    "apply_adaptive_cutoff",
     "format_recall_line",
     "assemble_recall_packet_entries",
 ]

@@ -283,6 +283,9 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         if self.retriever.trace_store is None:
             self.retriever.trace_store = self.traces
         self.progressive = ProgressiveDisclosureService(store, self.retriever, self.relations)
+        from ..core.batch_ops import BatchRemediationService
+
+        self.batch = BatchRemediationService(store, self.relations)
         self.dsh = DshCompatBridge(store, self.retriever, self.inbox)
         self.automation = AutomationManager(store, self.inbox)
         self.web_console_dir = web_console_dir if web_console_dir is not None else WEB_CONSOLE_DIR

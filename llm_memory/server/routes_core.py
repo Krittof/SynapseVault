@@ -66,6 +66,9 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             mmr_lambda=float(body.get("mmr_lambda", 0.72)),
             as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
             include_superseded=bool(body.get("include_superseded", False)),
+            adaptive=bool(body.get("adaptive", False)),
+            min_score=float(body.get("min_score", 0.25)),
+            min_ratio_to_top=float(body.get("min_ratio_to_top", 0.45)),
             record_trace=bool(body.get("record_trace", True)),
             trace_client=tok.client_name,
             trace_machine=tok.machine,
@@ -88,6 +91,9 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             max_guaranteed=int(body["max_guaranteed"]) if body.get("max_guaranteed") is not None else None,
             mmr=bool(body["mmr"]) if "mmr" in body and body["mmr"] is not None else None,
             mmr_lambda=float(body["mmr_lambda"]) if body.get("mmr_lambda") is not None else None,
+            adaptive=bool(body["adaptive"]) if "adaptive" in body and body["adaptive"] is not None else None,
+            min_score=float(body["min_score"]) if body.get("min_score") is not None else None,
+            min_ratio_to_top=float(body["min_ratio_to_top"]) if body.get("min_ratio_to_top") is not None else None,
             as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
             include_superseded=bool(body.get("include_superseded", False)),
             record_trace=bool(body.get("record_trace", True)),
@@ -208,6 +214,34 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         )
         return 201, {"ok": True, "data": saved}
 
+    if path == "/v1/memories/batch" and method == "POST":
+        tokens.authorize(tok, "batch_manage")
+        body = ctx.read_json()
+        res = s.batch.preview_or_execute(
+            str(body.get("action") or ""),
+            body.get("filter") if isinstance(body.get("filter"), dict) else {},
+            body.get("params") if isinstance(body.get("params"), dict) else {},
+            dry_run=bool(body.get("dry_run", True)),
+            confirm_token=body.get("confirm_token"),
+            force_confirm=False,
+            actor=tok.client_name,
+        )
+        if not res.get("dry_run"):
+            s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
+
+    if path == "/v1/batches" and method == "GET":
+        tokens.authorize(tok, "batch_manage")
+        lim = int((qs.get("limit") or ["30"])[0])
+        return 200, {"ok": True, "data": {"batches": s.batch.list_batches(limit=lim)}}
+
+    if path.startswith("/v1/batches/") and path.endswith("/rollback") and method == "POST":
+        tokens.authorize(tok, "batch_manage")
+        bid = urllib.parse.unquote(path[len("/v1/batches/") : -len("/rollback")]).strip("/")
+        res = s.batch.rollback_batch(bid, actor=tok.client_name)
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
+
     if path.startswith("/v1/memories/"):
         parts = path.split("/")
         if len(parts) in (4, 5) and parts[3].isdigit():
@@ -262,6 +296,39 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
                 )
                 s.dsh.retire_pending(memory_id=mid)
                 return 200, {"ok": True, "data": updated}
+
+            if sub == "reclassify" and method == "POST":
+                tokens.authorize(tok, "reclassify")
+                body = ctx.read_json()
+                from ..core.modules import reclassify_memory
+
+                updated = reclassify_memory(
+                    store, mid,
+                    scope=body.get("scope"), kind=body.get("kind"), topic=body.get("topic"),
+                    source_authority=body.get("source_authority"),
+                    importance=body.get("importance") if "importance" in body else None,
+                    content=body.get("content"), search_terms=body.get("search_terms"),
+                    expected_version=body.get("expected_version"), actor=tok.client_name,
+                )
+                s.dsh.retire_pending(memory_id=mid)
+                return 200, {"ok": True, "data": updated}
+
+            if sub == "promote" and method == "POST":
+                tokens.authorize(tok, "promote")
+                body = ctx.read_json()
+                from ..core.modules import promote_memory_to_global
+
+                promoted = promote_memory_to_global(
+                    store, relations, mid,
+                    content=body.get("content"),
+                    kind=str(body.get("kind") or "user_profile"),
+                    topic=body.get("topic"),
+                    search_terms=body.get("search_terms"),
+                    source_authority=str(body.get("source_authority") or "human_verified"),
+                    actor=tok.client_name,
+                )
+                s.dsh.retire_pending()
+                return 201, {"ok": True, "data": promoted}
 
             if sub == "forget" and method == "POST":
                 tokens.authorize(tok, "forget")
@@ -334,19 +401,30 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         return 200, {"ok": True, "data": res}
 
     if path == "/v1/relations" and method == "POST":
-        tokens.authorize(tok, "relate")
         body = ctx.read_json()
+        sid, tid = int(body["source_id"]), int(body["target_id"])
+        smem, tmem = store.get_memory(sid), store.get_memory(tid)
+        if smem is None or tmem is None:
+            raise NotFoundError("Source or target memory not found")
+        tokens.authorize(tok, "relate", scope=smem["scope"])
+        tokens.authorize(tok, "relate", scope=tmem["scope"])
         rel = relations.add_relation(
-            int(body["source_id"]), int(body["target_id"]), str(body.get("relation_type") or "related"),
+            sid, tid, str(body.get("relation_type") or "related"),
             weight=float(body.get("weight", 1.0)), confirmed=bool(body.get("confirmed", True)),
         )
         return 201, {"ok": True, "data": rel}
 
     if path.startswith("/v1/relations/") and method == "DELETE":
-        tokens.authorize(tok, "delete_relation")
         rid_str = path[len("/v1/relations/") :]
         if not rid_str.isdigit():
             raise ValueError("relation id must be an integer")
+        with store.db.read() as conn:
+            rrow = conn.execute("SELECT source_id, target_id FROM memory_relations WHERE id=?", (int(rid_str),)).fetchone()
+        if rrow is None:
+            raise NotFoundError(f"Relation #{rid_str} not found")
+        smem, tmem = store.get_memory(int(rrow["source_id"])), store.get_memory(int(rrow["target_id"]))
+        tokens.authorize(tok, "delete_relation", scope=smem["scope"] if smem else None)
+        tokens.authorize(tok, "delete_relation", scope=tmem["scope"] if tmem else None)
         return 200, {"ok": True, "data": relations.delete_relation_by_id(int(rid_str))}
 
     return None
