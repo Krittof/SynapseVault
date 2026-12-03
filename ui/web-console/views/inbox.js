@@ -3,8 +3,11 @@
  * plus collapsible Agent Work-Packet JSON preview.
  */
 import { closeDialog, el, friendlyError, helpIcon, openDialog, showToast, state, t } from '../lib/api.js';
+import { openEnvReviewModal } from '../lib/env_review_modal.js';
 
 export async function renderInboxView(root, { refreshStatus }) {
+  const zh = state.lang === 'zh';
+  const reviewBanner = el('div');
   const capCard = el('div', { className: 'card' });
   const cText = el('textarea', { placeholder: t('inbox.capturePlaceholder') });
   const cScope = el('input', { type: 'text', value: 'personal' });
@@ -81,8 +84,34 @@ export async function renderInboxView(root, { refreshStatus }) {
     } catch (e) { showToast(friendlyError(e)); }
   };
 
+  const refreshReviewBanner = async () => {
+    reviewBanner.innerHTML = '';
+    if (state.status?.token_role !== 'admin') return;
+    try {
+      const pr = await state.api.request('GET', '/v1/reviews/pending?limit=100');
+      const cnt = Number(pr.count || (pr.items || []).length || 0);
+      if (cnt > 0) {
+        reviewBanner.appendChild(
+          el('div', { className: 'hint-box row-between', style: 'margin-bottom:14px;' }, [
+            el('div', {}, [
+              el('strong', { text: zh ? `🖥 有 ${cnt} 条本机配置 / 升格候选待你逐条确认` : `🖥 ${cnt} machine-env / promotion candidates awaiting your review` }),
+              el('div', { className: 'muted', text: zh ? '支持逐条决定写入本机环境 (env:<machine>)、留原项目或丢弃，也支持一键全部允许（可回滚）。' : 'Decide one by one or approve all into env:<machine> with 1-click rollback.' }),
+            ]),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              text: zh ? '立即打开逐条审核弹窗' : 'Open Review Modal',
+              onClick: () => openEnvReviewModal({ refreshStatus, onChanged: loadInbox }),
+            }),
+          ]),
+        );
+      }
+    } catch { /* non-blocking */ }
+  };
+
   const loadInbox = async () => {
     qList.innerHTML = '';
+    await refreshReviewBanner();
     try {
       const res = await state.api.request('GET', '/v1/inbox?status=all&limit=100');
       const items = res.items || [];
@@ -90,7 +119,6 @@ export async function renderInboxView(root, { refreshStatus }) {
         qList.appendChild(el('p', { className: 'muted', text: t('common.noData') }));
         return;
       }
-      const zh = state.lang === 'zh';
       const tbl = el('table');
       tbl.appendChild(el('thead', {}, el('tr', {}, [
         el('th', { text: 'ID' }),
@@ -102,32 +130,44 @@ export async function renderInboxView(root, { refreshStatus }) {
       const tbody = el('tbody');
       for (const ev of items) {
         const isPending = ev.status === 'pending' || ev.status === 'claimed';
+        const isStagedReview = Boolean(ev.metadata && ev.metadata.requires_human_confirm);
         const pillCls = ev.status === 'consolidated' ? 'pill pill-ok' : ev.status === 'skipped' ? 'pill' : 'pill pill-warn';
         const actCell = isPending
-          ? el('div', { className: 'row' }, [
-              el('button', {
-                className: 'btn btn-sm btn-primary',
-                text: t('inbox.promoteBtn'),
-                onClick: () => openPromoteDialog(ev, loadInbox),
-              }),
-              el('button', {
-                className: 'btn btn-sm btn-danger',
-                text: t('inbox.discardBtn'),
-                onClick: () => discardItem(ev, loadInbox),
-              }),
-            ])
+          ? (isStagedReview
+            ? (ev.status === 'pending'
+              ? el('button', {
+                  className: 'btn btn-sm btn-accent-soft',
+                  text: zh ? '🖥 审核决定' : '🖥 Review',
+                  onClick: () => openEnvReviewModal({ refreshStatus, onChanged: loadInbox, focusEventId: ev.id }),
+                })
+              : el('span', { className: 'muted', text: zh ? '处理中' : 'claimed' }))
+            : el('div', { className: 'row' }, [
+                el('button', {
+                  className: 'btn btn-sm btn-primary',
+                  text: t('inbox.promoteBtn'),
+                  onClick: () => openPromoteDialog(ev, loadInbox),
+                }),
+                el('button', {
+                  className: 'btn btn-sm btn-danger',
+                  text: t('inbox.discardBtn'),
+                  onClick: () => discardItem(ev, loadInbox),
+                }),
+              ]))
           : el('span', { className: 'muted', text: '—' });
 
         tbody.appendChild(el('tr', {}, [
           el('td', { text: `#${ev.id}` }),
-          el('td', {}, [el('span', { className: pillCls, text: ev.status }), el('div', { className: 'muted', text: ev.scope })]),
+          el('td', {}, [
+            el('span', { className: pillCls, text: isStagedReview && isPending ? (zh ? '待确认' : 'review') : ev.status }),
+            el('div', { className: 'muted', text: ev.scope }),
+          ]),
           el('td', { className: 'muted', text: `${ev.source_client}@${ev.machine}` }),
           el('td', { text: ev.content }),
           el('td', {}, actCell),
         ]));
       }
       tbl.appendChild(tbody);
-      qList.appendChild(tbl);
+      qList.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) {
       qList.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
@@ -178,6 +218,6 @@ export async function renderInboxView(root, { refreshStatus }) {
     qList,
   );
 
-  root.append(capCard, qCard);
+  root.append(reviewBanner, capCard, qCard);
   await loadInbox();
 }

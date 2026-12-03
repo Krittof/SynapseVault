@@ -27,6 +27,7 @@ from typing import Any, Iterable
 from .db import utc_now
 from .platform_paths import load_protected_text, save_protected_text
 from .store import MemoryStore, TOKEN_ROLES, normalize_scope, validate_label
+from .validators import env_scope_for_machine, scope_matches_patterns
 
 READ_OPS = frozenset({
     "status", "search", "recall_packet", "list", "get", "revisions",
@@ -75,19 +76,10 @@ class TokenRecord:
     revoked_at: str | None
 
     def scope_allowed(self, scope: str | None) -> bool:
-        if "*" in self.allowed_scopes:
-            return True
         if scope is None:
-            return False
-        norm = normalize_scope(scope)
-        for pattern in self.allowed_scopes:
-            if pattern == "*":
-                return True
-            if pattern.endswith(":*") and norm.startswith(pattern[:-1]):
-                return True
-            if normalize_scope(pattern) == norm:
-                return True
-        return False
+            return "*" in self.allowed_scopes
+        bm = None if self.role == "admin" else self.machine
+        return scope_matches_patterns(scope, self.allowed_scopes, bound_machine=bm)
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -121,7 +113,7 @@ def _parse_allowed_scopes(raw: Any) -> list[str]:
         if not isinstance(item, str) or not item.strip() or "\x00" in item:
             raise ValueError("invalid scope in allowed_scopes")
         val = item.strip()
-        if val != "*" and not val.endswith(":*"):
+        if val != "*" and not (val.endswith(":*") and len(val) > 2):
             val = normalize_scope(val)
         if val not in out:
             out.append(val)
@@ -236,12 +228,20 @@ class TokenManager:
         if role == "admin":
             return
 
-        if scope is not None and not principal.scope_allowed(scope):
-            raise AuthError(
-                403,
-                "scope_forbidden",
-                f"Token '{principal.token_id}' is not permitted to access scope '{normalize_scope(scope)}'",
-            )
+        if scope is not None:
+            if not principal.scope_allowed(scope):
+                raise AuthError(
+                    403,
+                    "scope_forbidden",
+                    f"Token '{principal.token_id}' is not permitted to access scope '{normalize_scope(scope)}'",
+                )
+            norm_sc = normalize_scope(scope)
+            if norm_sc.startswith("env:") and norm_sc != env_scope_for_machine(principal.machine):
+                raise AuthError(
+                    403,
+                    "machine_mismatch",
+                    f"Token '{principal.token_id}' is bound to '{env_scope_for_machine(principal.machine)}', cannot access '{norm_sc}'",
+                )
 
         # Enforce token-bound machine identity on write/capture operations
         if machine is not None and machine.strip():

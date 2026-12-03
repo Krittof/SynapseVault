@@ -252,7 +252,7 @@ class TestV12AuthorityConflictsAndModules(unittest.TestCase):
             # tools/list should expose 20 tools including memory_pin, memory_module, memory_reclassify & memory_batch
             tlist = handler.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
             tool_names = [t["name"] for t in tlist["result"]["tools"]]
-            self.assertEqual(len(tool_names), 20)
+            self.assertEqual(len(tool_names), 21)
             self.assertIn("memory_pin", tool_names)
             self.assertIn("memory_module", tool_names)
 

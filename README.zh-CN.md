@@ -136,8 +136,12 @@ flowchart TD
 
 - **全 Agent 支持三种接入模式（自由选择）**：
   - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位、`auth=<来源权威度>` 溯源标签与 `[CONFLICT with=...]` 冲突提示。
-  - **方式 B（标准 MCP 工具 · 20 工具）**：纯标准库 MCP stdio 服务，覆盖读写/整理/关联/向量、**3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）、**`memory_traces`** 审计、**`memory_pin`** 红线、**`memory_module`** 模块包、**`memory_reclassify`** 重分类/晋升与 **`memory_batch`** 批量纠错回滚。
+  - **方式 B（标准 MCP 工具 · 21 工具）**：纯标准库 MCP stdio 服务，覆盖读写/整理/关联/向量、**3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）、**`memory_traces`** 审计、**`memory_pin`** 红线、**`memory_module`** 模块包、**`memory_reclassify`** 重分类/晋升、**`memory_batch`** 批量纠错回滚与 **`memory_reviews`** 本机配置逐条审批。
   - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具与渐进深挖能力。
+- **本机环境模块 (`env:<machine>`)、逐条弹窗决策与 2D/3D 模块联动图谱（`v1.4.0`）**：
+  - **三层作用域与跨机强隔离（`personal` / `env:<machine>` / `project:<slug>`）**：本机代理、工具链路径、内网服务器等归入 `env:<machine>`，本机所有项目共享、换机全链路自动隔离，并可在「模块 & 动态主题」页独立卸挂/归档。
+  - **逐条弹窗审批 + 可回滚一键允许**：自动整理识别出的本机网络/路径/端口候选自动进入待决队列，控制台弹窗逐条决策（允许写入 `env:<machine>` / 留在原项目 / 升格纯全局 / 丢弃，支持行内微调），并支持**一键全部允许**（写入 `batch_audit_log`，随时一键原子回滚并复原待审队列）。
+  - **纯 Canvas 2D 平面 / 3D 星图双模式关系图谱（零 CDN、零 WebGL）**：支持按模块/专题/类型切换分组，悬停节点即刻高亮同模块全部记忆并绘制 2D 模块边界凸包与防溢出浮窗、顶部模块胶囊一键锁定聚焦、右侧检查器邻接点跳转及 3D 轨道旋转 4 套预设视角。
 - **全自动全局升格、大规模批量纠错与自适应弹性注入（`v1.3.0`）**：
   - **自动语义分流 + 防泄漏护栏**：后台 LLM Auto-Curator 自动把通用跨项目技巧与日常习惯升格进 `personal`（强制 `pinned=False`），并用确定性正则护栏拦截任何夹带项目 slug、本地路径或内网 IP/域名的记忆扣回 `project:<slug>`（支持 `auto`/`confirm` 双模式，全批次可回滚）。
   - **单条原地重分类/晋升 & 两阶段批量纠错**：支持原地修改 `scope`/`kind`、一键去敏晋升全局 `personal`，以及按筛选条件/多选框批量 `move_scope` / `reclassify` / `replace` / `supersede` / `suppress` / `restore` / `forget`，强制 `dry_run` 预览 + `confirm_token` 确认 + 事务级一键 `rollback_batch`。

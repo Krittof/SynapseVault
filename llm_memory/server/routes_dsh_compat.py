@@ -214,7 +214,7 @@ class DshCompatBridge:
         return {"accepted": True, "reason": "duplicate" if enq.get("deduplicated") else "accepted"}
 
     def handle_host_recall_query(
-        self, body: dict[str, Any], *, allowed_scopes: tuple[str, ...] = ("*",)
+        self, body: dict[str, Any], *, allowed_scopes: tuple[str, ...] = ("*",), bound_machine: str | None = None
     ) -> dict[str, Any]:
         req_fields = {"session_id", "message_id", "query"}
         if (
@@ -273,6 +273,8 @@ class DshCompatBridge:
                     skip_small_talk=True,
                     respect_pause=True,
                     deadline_ms=min(self.retriever.deadline_ms, HOST_RECALL_DEADLINE_MS),
+                    bound_machine=bound_machine,
+                    trace_machine=bound_machine or (str(sess.get("machine") or "local") if sess else "local"),
                 )
                 if search_res.get("degraded"):
                     search_reason = str(search_res.get("reason") or "degraded")
@@ -416,14 +418,16 @@ class DshCompatBridge:
             return denied
 
     def handle_bridge_query(
-        self, body: dict[str, Any], *, allowed_scopes: tuple[str, ...] = ("*",)
+        self, body: dict[str, Any], *, allowed_scopes: tuple[str, ...] = ("*",), machine: str = "local"
     ) -> dict[str, Any]:
         if not isinstance(body, dict) or set(body) != {"query"}:
             raise ValueError("invalid bridge query")
         query = body["query"]
         if not isinstance(query, str) or not query.strip() or "\x00" in query or len(query) > 500:
             raise ValueError("invalid bridge query")
-        pkt = self.retriever.build_recall_packet(query, scope="personal", allowed_scopes=allowed_scopes, limit=5)
+        pkt = self.retriever.build_recall_packet(
+            query, scope="personal", allowed_scopes=allowed_scopes, limit=5, trace_machine=machine,
+        )
         return {
             "preview_only": True,
             "injection_allowed": False,
@@ -446,11 +450,13 @@ def handle_dsh_compat_route(ctx: RequestContext) -> RouteResult:
         return 200, {"ok": True, "result": s.dsh.handle_source_event(ctx.read_json(), machine=tok.machine)}
     if ctx.path == "/api/host-recall/query":
         s.tokens.authorize(tok, "dsh_host_recall_query")
-        return 200, {"ok": True, "result": s.dsh.handle_host_recall_query(ctx.read_json(), allowed_scopes=tok.allowed_scopes)}
+        bm = None if tok.role == "admin" else tok.machine
+        return 200, {"ok": True, "result": s.dsh.handle_host_recall_query(ctx.read_json(), allowed_scopes=tok.allowed_scopes, bound_machine=bm)}
     if ctx.path == "/api/host-recall/validate":
         s.tokens.authorize(tok, "dsh_host_recall_validate")
         return 200, {"ok": True, "result": s.dsh.handle_host_recall_validate(ctx.read_json())}
     if ctx.path == "/api/bridge/query":
         s.tokens.authorize(tok, "dsh_bridge_query")
-        return 200, {"ok": True, "result": s.dsh.handle_bridge_query(ctx.read_json(), allowed_scopes=tok.allowed_scopes)}
+        bm = None if tok.role == "admin" else tok.machine
+        return 200, {"ok": True, "result": s.dsh.handle_bridge_query(ctx.read_json(), allowed_scopes=tok.allowed_scopes, machine=bm or tok.machine)}
     return None

@@ -16,7 +16,7 @@ import secrets
 import time
 from typing import Any
 
-from .validators import KINDS, RELATION_TYPES, SOURCE_AUTHORITIES, normalize_scope
+from .validators import KINDS, RELATION_TYPES, SOURCE_AUTHORITIES, env_scope_for_machine, normalize_scope
 
 AUTO_PROMOTE_MODES = ("auto", "confirm")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
@@ -86,14 +86,18 @@ Return ONLY valid JSON with this exact schema:
 }
 Never invent facts not present in the inbox. Never include API keys, passwords, or tokens."""
 
-# Deterministic leak detectors (handles both `\` and `/`, plus CJK-adjacent paths)
+# Deterministic leak & machine-environment config detectors (handles `\` and `/`, CJK-adjacent tokens)
 _WIN_ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\][^\s`'\"<>|]{2,}")
-_POSIX_HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home|mnt|srv|opt|var/www)/[^\s`'\"]{2,}")
+_POSIX_HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])(?:~/(?:[^\s`'\"]{2,})|/(?:Users|home|mnt|srv|opt|etc|Applications|var/www)/[^\s`'\"]{2,})")
 _PRIVATE_IP_RE = re.compile(
     r"(?<![A-Za-z0-9.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?![A-Za-z0-9.])"
 )
 _INTERNAL_HOST_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:internal|local|corp|lan|intranet)(?![A-Za-z0-9_-])",
+    re.I,
+)
+_LOOPBACK_PORT_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(?:(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0):\d{2,5}|127\.0\.0\.1)(?![A-Za-z0-9.])",
     re.I,
 )
 
@@ -102,30 +106,60 @@ def make_curate_batch_id() -> str:
     return f"curate-{int(time.time())}-{secrets.token_hex(4)}"
 
 
-def has_project_leak(content: str, project_scope: str, *, topic: str = "", search_terms: list[str] | None = None) -> str | None:
-    """Return a leak reason if content/topic/search_terms retain project-bound identifiers, else None."""
-    combined = " ".join([str(content or ""), str(topic or ""), " ".join(str(t) for t in (search_terms or []))])
-    if _WIN_ABS_PATH_RE.search(combined) or _POSIX_HOME_PATH_RE.search(combined):
-        return "local_abs_path"
-    if _PRIVATE_IP_RE.search(combined):
-        return "private_ip"
-    if _INTERNAL_HOST_RE.search(combined):
-        return "internal_host"
+def detect_project_slug_leak(combined: str, project_scope: str) -> str | None:
+    """Return `project_slug:<variant>` if text explicitly mentions the project's slug."""
     sc = str(project_scope or "").strip().lower()
-    if sc.startswith("project:"):
-        slug = sc[len("project:") :].strip()
-        if len(slug) >= 3:
-            low = combined.lower()
-            variants = {slug}
-            if "-" in slug:
-                variants.add(slug.replace("-", "_"))
-                variants.add(slug.replace("-", " "))
-                collapsed = slug.replace("-", "")
-                if len(collapsed) >= 4:
-                    variants.add(collapsed)
-            for v in variants:
-                if len(v) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(v)}(?![a-z0-9])", low):
-                    return f"project_slug:{v}"
+    if not sc.startswith("project:"):
+        return None
+    slug = sc[len("project:") :].strip()
+    if len(slug) < 3:
+        return None
+    low = combined.lower()
+    variants = {slug}
+    if "-" in slug:
+        variants.add(slug.replace("-", "_"))
+        variants.add(slug.replace("-", " "))
+        collapsed = slug.replace("-", "")
+        if len(collapsed) >= 4:
+            variants.add(collapsed)
+    for v in variants:
+        if len(v) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(v)}(?![a-z0-9])", low):
+            return f"project_slug:{v}"
+    return None
+
+
+def detect_machine_env_signals(combined: str) -> list[dict[str, str]]:
+    """Detect machine-bound paths, private IPs, internal hostnames, or loopback proxy ports."""
+    signals: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    checks = (
+        ("local_abs_path", _WIN_ABS_PATH_RE),
+        ("local_abs_path", _POSIX_HOME_PATH_RE),
+        ("private_ip", _PRIVATE_IP_RE),
+        ("internal_host", _INTERNAL_HOST_RE),
+        ("loopback_port", _LOOPBACK_PORT_RE),
+    )
+    for code, pat in checks:
+        for m in pat.finditer(combined):
+            val = m.group(0)[:80]
+            key = (code, val.lower())
+            if key not in seen:
+                seen.add(key)
+                signals.append({"code": code, "match": val})
+            if len(signals) >= 6:
+                return signals
+    return signals
+
+
+def has_project_leak(content: str, project_scope: str, *, topic: str = "", search_terms: list[str] | None = None) -> str | None:
+    """Return a leak reason if content/topic/search_terms retain project/machine-bound identifiers, else None."""
+    combined = " ".join([str(content or ""), str(topic or ""), " ".join(str(t) for t in (search_terms or []))])
+    slug_hit = detect_project_slug_leak(combined, project_scope)
+    if slug_hit is not None:
+        return slug_hit
+    sigs = detect_machine_env_signals(combined)
+    if sigs:
+        return sigs[0]["code"]
     return None
 
 
@@ -135,12 +169,14 @@ def sanitize_curated_batch(
     current_scope: str,
     batch_id: str,
     auto_promote_mode: str = "auto",
+    machine: str = "local",
     allowed_existing_ids: set[int] | None = None,
     human_verified_ids: set[int] | None = None,
     existing_scopes: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     """Apply deterministic guardrails to LLM curator output before atomic commit."""
     cur_sc = normalize_scope(current_scope)
+    env_sc = env_scope_for_machine(machine)
     mode = auto_promote_mode if auto_promote_mode in AUTO_PROMOTE_MODES else "auto"
     raw_mems = parsed.get("memories") if isinstance(parsed.get("memories"), list) else []
     raw_rels = parsed.get("relations") if isinstance(parsed.get("relations"), list) else []
@@ -149,6 +185,7 @@ def sanitize_curated_batch(
 
     commit_memories: list[dict[str, Any]] = []
     staged_promotions: list[dict[str, Any]] = []
+    machine_env_candidates: list[dict[str, Any]] = []
     old_to_new_idx: dict[int, int] = {}
     demoted_leaks = 0
     promoted_auto = 0
@@ -167,16 +204,14 @@ def sanitize_curated_batch(
             auth = "agent_inferred"
         raw_sc = str(m.get("scope") or cur_sc).strip()
         norm_sc = normalize_scope(raw_sc) if raw_sc else cur_sc
-        if norm_sc not in ("personal", cur_sc):
+        if norm_sc.startswith("env:"):
+            norm_sc = env_sc
+        elif norm_sc not in ("personal", cur_sc):
             norm_sc = cur_sc
 
         topic_clean = str(m.get("topic") or "").strip()[:80]
         terms = [str(x).strip() for x in (m.get("search_terms") if isinstance(m.get("search_terms"), list) else []) if str(x).strip()][:12]
-
-        if cur_sc.startswith("project:") and norm_sc == "personal":
-            if has_project_leak(content, cur_sc, topic=topic_clean, search_terms=terms) is not None:
-                norm_sc = cur_sc
-                demoted_leaks += 1
+        combined = " ".join([content, topic_clean, " ".join(terms)])
 
         clean_item = {
             "content": content[:1200],
@@ -189,7 +224,41 @@ def sanitize_curated_batch(
             "search_terms": terms,
         }
 
-        if cur_sc.startswith("project:") and norm_sc == "personal":
+        if cur_sc.startswith("project:") and norm_sc in ("personal", env_sc):
+            if detect_project_slug_leak(combined, cur_sc) is not None:
+                clean_item["scope"] = cur_sc
+                norm_sc = cur_sc
+                demoted_leaks += 1
+            else:
+                env_sigs = detect_machine_env_signals(combined)
+                if env_sigs or norm_sc == env_sc:
+                    machine_env_candidates.append({
+                        **clean_item, "scope": env_sc, "suggested_scope": env_sc, "source_scope": cur_sc,
+                        "machine": str(machine or "local"),
+                        "detected_signals": env_sigs or [{"code": "machine_env_scope", "match": env_sc}],
+                        "review_kind": "machine_env_candidate",
+                    })
+                    continue
+        elif norm_sc == env_sc and not cur_sc.startswith("env:"):
+            env_sigs = detect_machine_env_signals(combined)
+            machine_env_candidates.append({
+                **clean_item, "scope": env_sc, "suggested_scope": env_sc, "source_scope": cur_sc,
+                "machine": str(machine or "local"),
+                "detected_signals": env_sigs or [{"code": "machine_env_scope", "match": env_sc}],
+                "review_kind": "machine_env_candidate",
+            })
+            continue
+        elif norm_sc == "personal":
+            env_sigs = detect_machine_env_signals(combined)
+            if env_sigs:
+                machine_env_candidates.append({
+                    **clean_item, "scope": env_sc, "suggested_scope": env_sc, "source_scope": cur_sc,
+                    "machine": str(machine or "local"),
+                    "detected_signals": env_sigs, "review_kind": "machine_env_candidate",
+                })
+                continue
+
+        if cur_sc != "personal" and norm_sc == "personal":
             if mode == "confirm":
                 staged_promotions.append({**clean_item, "promoted_from": cur_sc})
                 continue
@@ -235,18 +304,20 @@ def sanitize_curated_batch(
             continue
 
         # Never let LLM auto-curator silently supersede an existing `human_verified` truth
-        # OR supersede a `personal` core memory from a `project:*` memory; downgrade to `contradicts`.
-        cross_project_to_core = bool(src_scope and src_scope.startswith("project:") and dst_scope == "personal")
-        if rtype == "supersedes" and (target_existing_id in hv_ids or cross_project_to_core):
+        # OR supersede across different scopes (e.g., project -> personal / env); downgrade to `contradicts`.
+        cross_scope_sup = bool(src_scope and dst_scope and src_scope != dst_scope)
+        if rtype == "supersedes" and (target_existing_id in hv_ids or cross_scope_sup):
             entry["relation_type"] = "contradicts"
         clean_relations.append(entry)
 
     return {
         "memories": commit_memories,
         "staged_promotions": staged_promotions,
+        "machine_env_candidates": machine_env_candidates,
         "relations": clean_relations,
         "demoted_leaks": demoted_leaks,
         "promoted_auto": promoted_auto,
+        "staged_machine_env": len(machine_env_candidates),
         "batch_id": batch_id,
     }
 
@@ -256,6 +327,8 @@ __all__ = [
     "CURATOR_SYSTEM_PROMPT",
     "make_curate_batch_id",
     "parse_json_object",
+    "detect_project_slug_leak",
+    "detect_machine_env_signals",
     "has_project_leak",
     "sanitize_curated_batch",
 ]

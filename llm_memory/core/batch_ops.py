@@ -474,7 +474,7 @@ class BatchRemediationService:
                     if c.rowcount > 0:
                         self.store.db.bump_revision(conn)
                         reverted += 1
-            elif act == "auto_curate":
+            elif act in ("auto_curate", "approve_env_reviews"):
                 for mid in after_ids:
                     cur = conn.execute("SELECT * FROM memories WHERE id=? AND status='active'", (int(mid),)).fetchone()
                     if cur is None or cur["kind"] == "persona":
@@ -483,6 +483,16 @@ class BatchRemediationService:
                     conn.execute("UPDATE memories SET suppressed=1, suppressed_revision=suppressed_revision+1, updated_rev=?, updated_at=? WHERE id=?", (rev, now, int(mid)))
                     _log_rev(conn, int(mid), int(cur["version"]), f"rollback:{bid}", cur["content"], cur["search_terms"], actor, now)
                     reverted += 1
+                if act == "approve_env_reviews":
+                    restored_ev = 0
+                    for snap in before_snaps:
+                        eid = snap.get("inbox_id")
+                        if type(eid) is int and eid > 0:
+                            c = conn.execute("UPDATE inbox_events SET status='pending', claim_token=NULL, updated_at=? WHERE id=? AND status='consolidated'", (now, eid))
+                            restored_ev += int(c.rowcount or 0)
+                    if restored_ev > 0 and reverted == 0:
+                        self.store.db.bump_revision(conn)
+                        reverted = restored_ev
             else:
                 for snap in before_snaps:
                     mid = int(snap["id"])

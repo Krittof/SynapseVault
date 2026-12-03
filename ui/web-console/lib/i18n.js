@@ -7,9 +7,9 @@ export const I18N = {
     nav: {
       agents: 'Agent 挂载',
       memories: '记忆库',
-      topics: '动态主题',
+      topics: '模块 & 动态主题',
       inbox: '收件箱 & 整理',
-      graph2d: '2D 关系图谱',
+      graph2d: '关系图谱 (2D/3D)',
       governance: '权限 & 模板',
       settings: '三档检索 & 设置',
     },
@@ -156,9 +156,9 @@ export const I18N = {
     nav: {
       agents: 'Agent Mounts',
       memories: 'Memories',
-      topics: 'Dynamic Topics',
+      topics: 'Modules & Topics',
       inbox: 'Inbox & Curate',
-      graph2d: '2D Graph',
+      graph2d: 'Graph (2D/3D)',
       governance: 'RBAC & Templates',
       settings: '3-Tier & Settings',
     },

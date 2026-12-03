@@ -60,8 +60,8 @@ def reclassify_memory(
     new_content = validate_content(content) if content is not None else None
     new_terms = validate_search_terms(search_terms) if search_terms is not None else None
 
-    if new_content is not None or new_terms is not None:
-        assert_content_safe(new_content or "", new_terms, blocked_terms=active_blocked_terms(store))
+    if new_content is not None or new_terms is not None or new_topic is not None:
+        assert_content_safe(new_content or "", new_terms, blocked_terms=active_blocked_terms(store), topic=new_topic)
 
     with store.db.write() as conn:
         row = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
@@ -172,27 +172,21 @@ def promote_memory_to_global(
     return {"promoted": created, "source_memory_id": memory_id, "relation": rel}
 
 
-def _scope_allowed(scope: str, allowed_scopes: Iterable[str] | None) -> bool:
-    if allowed_scopes is None:
-        return True
-    pats = list(allowed_scopes)
-    if "*" in pats:
-        return True
-    norm = normalize_scope(scope)
-    return any((p == "*" or (p.endswith(":*") and norm.startswith(p[:-1])) or normalize_scope(p) == norm) for p in pats)
+from .validators import scope_matches_patterns as _scope_allowed
 
 
 def list_memory_modules(
     store: MemoryStore,
     *,
     allowed_scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
 ) -> dict[str, Any]:
-    """List Core (`personal`), Project Scopes (`project:*`), and Topic Packs with mount status."""
+    """List Core (`personal`), Machine Env (`env:*`), Project Scopes (`project:*`), and Topic Packs with mount status."""
     gov = load_governance(store)
     pats = list(allowed_scopes) if allowed_scopes is not None else None
     rows = [
-        r for r in store.list_memories(scope=None, include_suppressed=True, include_forgotten=False, limit=10_000)
-        if _scope_allowed(str(r.get("scope") or "personal"), pats)
+        r for r in store.list_memories(scope=None, bound_machine=bound_machine, include_suppressed=True, include_forgotten=False, limit=10_000)
+        if _scope_allowed(str(r.get("scope") or "personal"), pats, bound_machine=bound_machine)
     ]
 
     by_scope: dict[str, list[dict[str, Any]]] = {}
@@ -204,9 +198,9 @@ def list_memory_modules(
         if tp:
             by_topic.setdefault(tp, []).append(r)
 
-    # Include unmounted scopes/topics from governance ONLY if permitted by allowed_scopes
+    # Include unmounted scopes/topics from governance ONLY if permitted by allowed_scopes & bound_machine
     for sc_name in (gov.get("scopes") or {}).keys():
-        if _scope_allowed(sc_name, pats):
+        if _scope_allowed(sc_name, pats, bound_machine=bound_machine):
             by_scope.setdefault(sc_name, [])
     if pats is None or "*" in pats:
         for tp_name in (gov.get("topics") or {}).keys():
@@ -218,7 +212,7 @@ def list_memory_modules(
         pinned = sum(1 for x in items if not x.get("suppressed") and x.get("pinned"))
         human = sum(1 for x in items if not x.get("suppressed") and x.get("source_authority") == "human_verified")
         latest = max((str(x.get("updated_at") or "") for x in items), default="")
-        rule_bucket = "scopes" if module_type in ("core", "scope") else "topics"
+        rule_bucket = "scopes" if module_type in ("core", "env", "scope") else "topics"
         note = str(((gov.get(rule_bucket) or {}).get(name) or {}).get("note") or "")
         return {
             "name": name,
@@ -236,9 +230,17 @@ def list_memory_modules(
     core_items = by_scope.pop("personal", [])
     core_summary = _summarize("personal", core_items, module_type="core", mounted=is_scope_included(gov, "personal"))
 
+    env_packs = [
+        _summarize(sc, items, module_type="env", mounted=is_scope_included(gov, sc))
+        for sc, items in by_scope.items()
+        if sc.startswith("env:")
+    ]
+    env_packs.sort(key=lambda x: (not x["mounted"], -x["active"], x["name"]))
+
     scope_packs = [
         _summarize(sc, items, module_type="scope", mounted=is_scope_included(gov, sc))
         for sc, items in by_scope.items()
+        if not sc.startswith("env:")
     ]
     scope_packs.sort(key=lambda x: (not x["mounted"], -x["active"], x["name"]))
 
@@ -250,6 +252,7 @@ def list_memory_modules(
 
     return {
         "core": core_summary,
+        "envs": env_packs,
         "scopes": scope_packs,
         "topics": topic_packs,
         "global_revision": store.global_revision(),

@@ -14,9 +14,11 @@ from operator import mul
 import time
 from typing import Any, Iterable
 
+from .governance import is_scope_included, is_topic_included, load_governance
 from .relations import RelationsService
 from .retrieval import normalize_text, tokenize
 from .store import MemoryStore
+from .validators import classify_scope_kind
 
 _KIND_LAYER = {"persona": 3, "user_profile": 2, "episode": 1, "transient": 0}
 _HALF_LIFE_DAYS = {"persona": None, "user_profile": None, "episode": 180.0, "transient": 7.0}
@@ -115,6 +117,7 @@ def project_graph_3d(
     *,
     scope: str | None = None,
     scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
     query: str = "",
     limit: int = 400,
     include_suppressed: bool = False,
@@ -122,7 +125,7 @@ def project_graph_3d(
     """Build 2D/3D graph snapshot with Gram PCA coordinates, 17 axis metrics, and dual-layer edges."""
     lim = max(1, min(int(limit), 600))
     nodes = store.list_memories(
-        scope=scope, scopes=scopes, include_suppressed=include_suppressed, include_forgotten=False, limit=lim
+        scope=scope, scopes=scopes, bound_machine=bound_machine, include_suppressed=include_suppressed, include_forgotten=False, limit=lim
     )
     node_ids = [int(n["id"]) for n in nodes]
     id_set = set(node_ids)
@@ -200,14 +203,21 @@ def project_graph_3d(
             "topic_cluster": float(topic_to_num.get(n.get("topic") or "uncategorized", 1)),
         })
 
+    gov = load_governance(store)
     norm_by_key = {k: _normalize_series([m[k] for m in raw_metrics]) for k in raw_metrics[0]} if raw_metrics else {}
     points = []
     for idx, n in enumerate(nodes):
         nm = {k: norm_by_key[k][idx] for k in norm_by_key}
+        sc = str(n["scope"] or "personal")
+        tp = str(n["topic"] or "")
+        mounted = is_scope_included(gov, sc) and (is_topic_included(gov, tp) if tp else True)
         points.append({
-            "id": n["id"], "scope": n["scope"], "kind": n["kind"],
-            "topic": n["topic"] or "uncategorized", "content": n["content"], "excerpt": n["content"][:140],
+            "id": n["id"], "scope": sc, "scope_kind": classify_scope_kind(sc), "kind": n["kind"],
+            "topic": tp or "uncategorized", "content": n["content"], "excerpt": n["content"][:140],
             "search_terms": n["search_terms"], "machine": n["machine"], "source_client": n["source_client"],
+            "source_authority": n.get("source_authority") or "agent_inferred",
+            "pinned": bool(n.get("pinned")), "mounted": bool(mounted),
+            "edge_count": int(deg.get(n["id"], 0)),
             "version": n["version"], "suppressed": n["suppressed"], "updated_rev": n["updated_rev"],
             "created_at": n["created_at"], "updated_at": n["updated_at"],
             "x": nm.get("semantic_pc1", 0.5), "y": nm.get("semantic_pc2", 0.5), "z": nm.get("semantic_pc3", 0.5),

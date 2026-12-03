@@ -12,6 +12,7 @@ import threading
 from typing import Any, Iterable
 
 from .db import DatabaseManager, utc_now
+from .validators import build_scope_filter_sql, scope_matches_patterns
 
 MAX_VECTOR_DIM = 4096
 MIN_VECTOR_DIM = 16
@@ -110,7 +111,10 @@ class VectorCacheStore:
             for key in [k for k in self._cache if k[0] == memory_id]:
                 self._cache.pop(key, None)
 
-    def save_batch(self, items: list[dict[str, Any]], validate_fp: Any) -> dict[str, Any]:
+    def save_batch(
+        self, items: list[dict[str, Any]], validate_fp: Any,
+        *, allowed_scopes: Any = None, bound_machine: str | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(items, list):
             raise ValueError("items must be a list")
         now = utc_now()
@@ -124,8 +128,13 @@ class VectorCacheStore:
                 if type(mid) is not int or mid < 1 or type(ver) is not int or ver < 1:
                     raise ValueError("memory_id and content_version must be positive ints")
                 dim, blob, arr = encode_vector(item.get("vector"))
-                row = conn.execute("SELECT version, status FROM memories WHERE id=?", (mid,)).fetchone()
+                row = conn.execute("SELECT version, status, scope FROM memories WHERE id=?", (mid,)).fetchone()
                 if row is None or row["status"] != "active" or int(row["version"]) != ver:
+                    skipped_stale += 1
+                    continue
+                if (allowed_scopes is not None or bound_machine is not None) and not scope_matches_patterns(
+                    str(row["scope"]), allowed_scopes, bound_machine=bound_machine
+                ):
                     skipped_stale += 1
                     continue
                 conn.execute(
@@ -143,17 +152,18 @@ class VectorCacheStore:
         return {"accepted": accepted, "skipped_stale": skipped_stale}
 
     def list_missing(
-        self, fp: str, *, scopes: list[str] | None = None, limit: int = 256
+        self, fp: str, *, scopes: list[str] | None = None, bound_machine: str | None = None, limit: int = 256
     ) -> list[dict[str, Any]]:
         lim = max(1, min(int(limit), 2048))
         scope_sql = ""
         params: list[Any] = [fp]
-        if scopes is not None:
-            if not scopes:
-                return []
-            placeholders = ",".join("?" for _ in scopes)
-            scope_sql = f"AND m.scope IN ({placeholders})"
-            params.extend(scopes)
+        if scopes is not None or bound_machine is not None:
+            sc_sql = build_scope_filter_sql(scopes, col="m.scope", bound_machine=bound_machine)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return []
+                scope_sql = f"AND {sc_sql[0]}"
+                params.extend(sc_sql[1])
         params.append(lim)
         with self.db.read() as conn:
             rows = conn.execute(

@@ -544,7 +544,7 @@ console.log(JSON.stringify({ capStatus, recStatus, messagesCount: decision.messa
                 },
             ],
         )
-        self.assertEqual(len(resps[1]["result"]["tools"]), 20)
+        self.assertEqual(len(resps[1]["result"]["tools"]), 21)
         self.assertFalse(resps[2]["result"]["isError"])
         self.assertTrue(resps[3]["result"]["isError"])
         self.assertIn("403", resps[3]["result"]["content"][0]["text"])

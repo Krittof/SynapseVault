@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from .db import sha256_text, utc_now
 from .governance import active_blocked_terms, is_record_auto_consolidate, load_governance
 from .policy import ContentBlockedError, assert_content_safe
-from .validators import build_scope_filter_sql
+from .validators import RESERVED_REVIEW_METADATA_KEYS, build_scope_filter_sql, scope_matches_patterns
 from .relations import RelationsService
 from .store import (
     INBOX_STATUSES,
@@ -68,6 +68,7 @@ class InboxService:
         session_ref: str = "",
         event_key: str | None = None,
         metadata: dict[str, Any] | None = None,
+        _allow_reserved_metadata: bool = False,
     ) -> dict[str, Any]:
         content = validate_content(content)
         scope = normalize_scope(scope)
@@ -76,7 +77,11 @@ class InboxService:
         session_ref = validate_label(session_ref, "session_ref", allow_empty=True)
         digest = sha256_text(content)
         ev_key = validate_label(event_key or digest[:24], "event_key")
-        meta_json = json.dumps(metadata or {}, ensure_ascii=False, separators=(",", ":"))
+        raw_meta = dict(metadata) if isinstance(metadata, dict) else {}
+        if not _allow_reserved_metadata:
+            for rk in RESERVED_REVIEW_METADATA_KEYS:
+                raw_meta.pop(rk, None)
+        meta_json = json.dumps(raw_meta, ensure_ascii=False, separators=(",", ":"))
         now = utc_now()
 
         with self.db.write() as conn:
@@ -110,6 +115,7 @@ class InboxService:
         status: str | None = "pending",
         scope: str | None = None,
         scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
         exclude_staged_promotions: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
@@ -121,8 +127,9 @@ class InboxService:
                 raise ValueError(f"status must be one of {INBOX_STATUSES}")
             clauses.append("status=?")
             params.append(status)
-        if scopes is not None:
-            sc_sql = build_scope_filter_sql(scopes)
+        if scopes is not None or bound_machine is not None:
+            eff_sc = list(scopes) if scopes is not None else ([normalize_scope(scope)] if scope is not None else None)
+            sc_sql = build_scope_filter_sql(eff_sc, bound_machine=bound_machine)
             if sc_sql is not None:
                 if sc_sql[0] == "1=0":
                     return []
@@ -132,7 +139,7 @@ class InboxService:
             clauses.append("scope=?")
             params.append(normalize_scope(scope))
         if exclude_staged_promotions:
-            clauses.append("metadata NOT LIKE '%\"requires_human_confirm\":true%'")
+            clauses.append("(CASE WHEN json_valid(metadata) THEN COALESCE(json_extract(metadata, '$.requires_human_confirm'), 0) ELSE 0 END) != 1")
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(lim)
         with self.db.read() as conn:
@@ -183,11 +190,18 @@ class InboxService:
         placeholders = ",".join("?" for _ in ids)
         with self.db.write() as conn:
             if claim_token:
-                cur = conn.execute(
-                    f"UPDATE inbox_events SET status=?, claim_token=NULL, updated_at=? "
-                    f"WHERE id IN ({placeholders}) AND (claim_token=? OR claim_token IS NULL)",
-                    [status, now, *ids, claim_token],
-                )
+                if status == "skipped":
+                    cur = conn.execute(
+                        f"UPDATE inbox_events SET status=?, claim_token=NULL, updated_at=? "
+                        f"WHERE id IN ({placeholders}) AND (claim_token=? OR (claim_token IS NULL AND status='pending'))",
+                        [status, now, *ids, claim_token],
+                    )
+                else:
+                    cur = conn.execute(
+                        f"UPDATE inbox_events SET status=?, claim_token=NULL, updated_at=? "
+                        f"WHERE id IN ({placeholders}) AND claim_token=?",
+                        [status, now, *ids, claim_token],
+                    )
             else:
                 cur = conn.execute(
                     f"UPDATE inbox_events SET status=?, claim_token=NULL, updated_at=? WHERE id IN ({placeholders})",
@@ -202,9 +216,10 @@ class InboxService:
         *,
         scope: str | None = "personal",
         allowed_scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
         inbox_limit: int = 30,
         claim: bool = True,
-        exclude_staged_promotions: bool = False,
+        exclude_staged_promotions: bool = True,
     ) -> dict[str, Any]:
         gov = load_governance(self.store)
         blocked_terms = active_blocked_terms(self.store)
@@ -215,7 +230,7 @@ class InboxService:
             if scope is not None:
                 query_scopes = [normalize_scope(scope)]
             else:
-                query_scopes = [normalize_scope(s) for s in allowed_scopes if not s.endswith(":*")]
+                query_scopes = [s.strip() for s in allowed_scopes if isinstance(s, str) and s.strip()]
         elif scope is not None:
             query_scope = normalize_scope(scope)
 
@@ -223,6 +238,7 @@ class InboxService:
             status="pending",
             scope=query_scope,
             scopes=query_scopes,
+            bound_machine=bound_machine,
             exclude_staged_promotions=exclude_staged_promotions,
             limit=max(1, min(int(inbox_limit), 200)),
         )
@@ -301,13 +317,7 @@ class InboxService:
         scope_set = set(allowed_scopes) if allowed_scopes is not None else {"*"}
 
         def _scope_ok(target_scope: str) -> bool:
-            if "*" in scope_set:
-                return True
-            norm = normalize_scope(target_scope)
-            return any(
-                (p == "*" or (p.endswith(":*") and norm.startswith(p[:-1])) or normalize_scope(p) == norm)
-                for p in scope_set
-            )
+            return scope_matches_patterns(target_scope, scope_set, bound_machine=bound_machine)
 
         created_ids: list[int] = []
         deduplicated_ids: list[int] = []

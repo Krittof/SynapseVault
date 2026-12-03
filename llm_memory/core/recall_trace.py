@@ -13,6 +13,7 @@ import secrets
 from typing import Any
 
 from .db import DatabaseManager, sha256_text, utc_now
+from .validators import build_scope_filter_sql
 
 DEFAULT_MAX_TRACE_ROWS = 5000
 MAX_QUERY_PREVIEW_CHARS = 160
@@ -155,6 +156,8 @@ class RecallTraceService:
         limit: int = 50,
         source_client: str | None = None,
         scope: str | None = None,
+        allowed_scopes: Any = None,
+        bound_machine: str | None = None,
         channel: str | None = None,
         memory_id: int | None = None,
     ) -> list[dict[str, Any]]:
@@ -167,6 +170,15 @@ class RecallTraceService:
         if scope:
             clauses.append("scope=?")
             params.append(scope.strip())
+        if allowed_scopes is not None or bound_machine is not None:
+            sc_sql = build_scope_filter_sql(allowed_scopes, bound_machine=bound_machine)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return []
+                clauses.append(sc_sql[0])
+                params.extend(sc_sql[1])
+            if allowed_scopes is not None and "*" not in set(allowed_scopes):
+                clauses.append("scope != '*'")
         if channel:
             clauses.append("channel=?")
             params.append(channel.strip())
@@ -198,16 +210,29 @@ class RecallTraceService:
             )
             return int(cur.rowcount or 0)
 
-    def stats(self) -> dict[str, Any]:
+    def stats(self, *, allowed_scopes: Any = None, bound_machine: str | None = None) -> dict[str, Any]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if allowed_scopes is not None or bound_machine is not None:
+            sc_sql = build_scope_filter_sql(allowed_scopes, bound_machine=bound_machine)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return {"total": 0, "degraded_count": 0, "mmr_count": 0, "avg_elapsed_ms": 0.0}
+                clauses.append(sc_sql[0])
+                params.extend(sc_sql[1])
+            if allowed_scopes is not None and "*" not in set(allowed_scopes):
+                clauses.append("scope != '*'")
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self.db.read() as conn:
             row = conn.execute(
-                """
+                f"""
                 SELECT COUNT(*) AS total,
                        SUM(degraded) AS degraded_count,
                        SUM(mmr_applied) AS mmr_count,
                        AVG(elapsed_ms) AS avg_elapsed_ms
-                FROM recall_traces
-                """
+                FROM recall_traces {where}
+                """,
+                params,
             ).fetchone()
         return {
             "total": int(row["total"] or 0),

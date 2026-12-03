@@ -1,4 +1,4 @@
-"""Layer 3: Zero-dependency standard 12-tool MCP stdio server for DSHMemory v2.
+"""Layer 3: Zero-dependency standard 21-tool MCP stdio server for SynapseVault.
 
 Reuses `MemoryHttpClient` (Keep-Alive), supporting `--origin http://127.0.0.1:8775`
 (Track 1 default) or `--hub https://...` (future Track 2 Remote Hub).
@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import sys
 from typing import Any
+import urllib.parse
 
 from .. import __version__
 from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT, load_protected_text
@@ -22,7 +23,7 @@ MAX_LINE = 4 * 1024 * 1024
 from .mcp_tools import TOOLS
 
 class DaemonMCPBackend:
-    """Translates the 16 MCP tool calls into REST calls via `MemoryHttpClient`."""
+    """Translates the 21 MCP tool calls into REST calls via `MemoryHttpClient`."""
 
     def __init__(self, origin: str, token: str, *, timeout_s: float = 20.0) -> None:
         self.client = MemoryHttpClient(origin, token, timeout_s=timeout_s)
@@ -69,8 +70,6 @@ class DaemonMCPBackend:
         if name == "memory_get":
             return c.request("POST", "/v1/progressive/details", args)
         if name == "memory_traces":
-            import urllib.parse
-
             q = {k: str(v) for k, v in args.items() if v is not None and str(v) != ""}
             qs = ("?" + urllib.parse.urlencode(q)) if q else ""
             return c.request("GET", f"/v1/traces{qs}")
@@ -87,8 +86,6 @@ class DaemonMCPBackend:
             ep = "promote" if str(args.get("mode") or "reclassify") == "promote" else "reclassify"
             return c.request("POST", f"/v1/memories/{mid}/{ep}", {k: v for k, v in args.items() if k not in ("memory_id", "mode")})
         if name == "memory_batch":
-            import urllib.parse
-
             act = str(args.get("action") or "list").strip().lower()
             if act == "list":
                 return c.request("GET", "/v1/batches")
@@ -98,6 +95,23 @@ class DaemonMCPBackend:
                     raise ValueError("batch_id is required for rollback")
                 return c.request("POST", f"/v1/batches/{urllib.parse.quote(bid, safe='')}/rollback", {})
             return c.request("POST", "/v1/memories/batch", args)
+        if name == "memory_reviews":
+            act = str(args.get("action") or "list")
+            if act == "list":
+                q: dict[str, Any] = {"limit": args.get("limit", 50)}
+                if args.get("review_kind"):
+                    q["review_kind"] = args["review_kind"]
+                return c.request("GET", f"/v1/reviews/pending?{urllib.parse.urlencode(q)}")
+            if act == "approve_all":
+                return c.request("POST", "/v1/reviews/approve-all", {
+                    k: args[k] for k in ("expected_ids", "review_kind", "target_scope") if k in args
+                })
+            if act == "decide":
+                eid = int(args["event_id"])
+                return c.request("POST", f"/v1/reviews/{eid}/decide", {
+                    k: args[k] for k in ("decision", "target_scope", "content", "topic", "kind", "search_terms") if k in args
+                })
+            raise ValueError(f"Unsupported memory_reviews action: {act}")
         raise ValueError(f"Unknown tool: {name}")
 
 

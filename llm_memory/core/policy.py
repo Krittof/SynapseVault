@@ -87,13 +87,20 @@ def assert_content_safe(
     search_terms: Iterable[str] | None = None,
     *,
     blocked_terms: Iterable[str] | None = None,
+    topic: str | None = None,
 ) -> None:
-    """Raise ContentBlockedError if content or search_terms contain secrets or blocked terms."""
+    """Raise ContentBlockedError if content, topic, or search_terms contain secrets or blocked terms."""
     hit = check_secret_safety(content)
     if hit is not None:
         raise ContentBlockedError(hit)
     if check_blocked_terms(content, blocked_terms) is not None:
         raise ContentBlockedError("blocked_term", "Content matches a configured blocked term")
+    if topic:
+        hit_tp = check_secret_safety(topic)
+        if hit_tp is not None:
+            raise ContentBlockedError(hit_tp)
+        if check_blocked_terms(topic, blocked_terms) is not None:
+            raise ContentBlockedError("blocked_term", "Topic matches a configured blocked term")
     for term in search_terms or ():
         hit_t = check_secret_safety(term)
         if hit_t is not None:

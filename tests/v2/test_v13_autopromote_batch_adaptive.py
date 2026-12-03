@@ -313,7 +313,7 @@ class TestV13AutoPromoteBatchAndAdaptive(unittest.TestCase):
 
             tlist = mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
             names = [t["name"] for t in tlist["result"]["tools"]]
-            self.assertEqual(len(names), 20)
+            self.assertEqual(len(names), 21)
             self.assertIn("memory_reclassify", names)
             self.assertIn("memory_batch", names)
 
@@ -404,10 +404,12 @@ class TestV13AutoPromoteBatchAndAdaptive(unittest.TestCase):
         self.assertEqual(after["version"], 2)
 
         # P0 #2: Staged confirmation promotions MUST NOT be pulled by auto-curator on next tick
-        self.inbox.enqueue(
-            "Generic staged promotion waiting for human approval",
-            scope="personal", source_client="llm-auto-curator",
-            metadata={"requires_human_confirm": True, "promoted_from": "project:p1"},
+        from llm_memory.core.reviews import stage_review_item
+
+        stage_review_item(
+            self.store, self.inbox,
+            content="Generic staged promotion waiting for human approval",
+            suggested_scope="personal", source_scope="project:p1", review_kind="staged_promotion",
         )
         pulled = self.inbox.pull(scope="personal", claim=False, exclude_staged_promotions=True)
         self.assertEqual(len(pulled["inbox_events"]), 0)

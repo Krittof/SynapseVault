@@ -2,6 +2,7 @@
  * Thin modular shell router for SynapseVault Web Console (zero CDN).
  */
 import { closeDialog, copyText, el, friendlyError, helpIcon, openDialog, showToast, state, t } from './lib/api.js';
+import { maybeAutoPromptEnvReview, openEnvReviewModal } from './lib/env_review_modal.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderMemoriesView } from './views/memories.js';
 import { renderTopicsView } from './views/topics.js';
@@ -116,16 +117,30 @@ function renderStatusBar() {
   pills.appendChild(el('span', { className: 'pill', text: `${zh ? '收件箱' : 'Inbox'}: ${s.counts?.inbox_pending ?? 0}` }));
   pills.appendChild(el('span', { className: 'pill', text: `Rev: ${s.global_revision}` }));
   if (s.rss_mb != null) pills.appendChild(el('span', { className: 'pill', text: `RAM: ${s.rss_mb} MB` }));
+  const prTotal = Number(s.pending_reviews?.total || 0);
+  if (prTotal > 0 && s.token_role === 'admin') {
+    pills.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'pill pill-review',
+        text: zh ? `🖥 待确认本机配置 (${prTotal})` : `🖥 Pending Env Review (${prTotal})`,
+        onClick: () => openEnvReviewModal({ refreshStatus, onChanged: renderActiveView }),
+      }),
+    );
+  }
   if (s.global_pause) pills.appendChild(el('span', { className: 'pill pill-danger', text: zh ? '已暂停' : 'PAUSED' }));
   pauseBtn.textContent = s.global_pause ? t('common.pauseOn') : t('common.pauseOff');
   pauseBtn.className = s.global_pause ? 'btn btn-sm btn-danger' : 'btn btn-sm';
 }
 
-export async function refreshStatus() {
+export async function refreshStatus({ suppressAutoReview = false } = {}) {
   try {
     state.status = await state.api.request('GET', '/v1/status');
     renderStatusBar();
     document.getElementById('authModal').classList.add('hidden');
+    if (!suppressAutoReview) {
+      maybeAutoPromptEnvReview({ refreshStatus, onChanged: renderActiveView });
+    }
     return true;
   } catch (err) {
     if (err.status === 401) {
@@ -139,14 +154,31 @@ export async function refreshStatus() {
   }
 }
 
+let activeViewCleanup = null;
+let renderSeq = 0;
+
 export async function renderActiveView() {
+  const mySeq = ++renderSeq;
+  if (typeof activeViewCleanup === 'function') {
+    try { activeViewCleanup(); } catch { /* ignore */ }
+    activeViewCleanup = null;
+  }
   const main = document.getElementById('mainView');
   const tab = TABS.find((x) => x.id === state.activeTab) || TABS[0];
   main.innerHTML = '';
   try {
-    await tab.render(main, { refreshStatus });
+    const cleanup = await tab.render(main, { refreshStatus });
+    if (typeof cleanup === 'function') {
+      if (mySeq !== renderSeq) {
+        try { cleanup(); } catch { /* ignore */ }
+      } else {
+        activeViewCleanup = cleanup;
+      }
+    }
   } catch (err) {
-    main.appendChild(el('div', { className: 'card err', text: friendlyError(err) }));
+    if (mySeq === renderSeq) {
+      main.appendChild(el('div', { className: 'card err', text: friendlyError(err) }));
+    }
   }
 }
 

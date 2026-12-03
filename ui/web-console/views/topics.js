@@ -26,15 +26,15 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
   const renderModules = async () => {
     modCard.innerHTML = '';
     modCard.appendChild(el('h3', {}, [
-      zh ? '🧩 模块化记忆包（核心记忆 vs 项目/客户模块）' : '🧩 Modular Memory Packs (Core vs Project / Topic)',
+      zh ? '🧩 模块化记忆包（核心记忆 · 本机环境 · 项目/客户 · 专题）' : '🧩 Modular Memory Packs (Core · Machine Env · Project · Topic)',
       helpIcon('topics'),
     ]));
     modCard.appendChild(el('p', {
       className: 'muted',
       style: 'margin-top:0;font-size:12px;',
       text: zh
-        ? '客户或阶段性项目完成后，可一键「解除挂载」（立刻退出后续记忆注入、保留数据随时可恢复），或批量归档/彻底删除项目包；核心记忆 (personal) 独立保护。'
-        : 'When a client or project task finishes, click Unmount to immediately stop future recall injection (zero data loss, 1-click Remount anytime), or batch Archive/Forget project packs while Core (personal) stays protected.',
+        ? '核心记忆 (personal)、本机环境 (env:<machine>) 与各项目/客户模块独立管理。客户或任务完成后，一键「解除挂载」即可退出后续注入且零数据丢失。'
+        : 'Manage Core (personal), Machine Environment (env:<machine>), Project/Client scopes, and Topics independently. Unmount stops future recall with zero data loss.',
     }));
     try {
       const data = await state.api.request('GET', '/v1/modules');
@@ -84,16 +84,22 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
           }));
         }
         const badge = isCore
-          ? el('span', { className: 'pill pill-ok', text: zh ? '核心常驻' : 'CORE' })
-          : el('span', {
-            className: `pill ${pack.mounted ? 'pill-ok' : 'pill-warn'}`,
-            text: pack.mounted ? (zh ? '🟢 已挂载' : '🟢 Mounted') : (zh ? '⚪ 已卸挂' : '⚪ Unmounted'),
-          });
+          ? el('span', { className: 'pill pill-ok', text: zh ? '🧠 核心常驻' : '🧠 CORE' })
+          : pack.module_type === 'env'
+            ? el('span', {
+              className: `pill ${pack.mounted ? 'pill-warn' : ''}`,
+              text: pack.mounted ? (zh ? '🖥 本机环境 · 已挂载' : '🖥 ENV · Mounted') : (zh ? '🖥 本机环境 · 已卸挂' : '🖥 ENV · Unmounted'),
+            })
+            : el('span', {
+              className: `pill ${pack.mounted ? 'pill-ok' : 'pill-warn'}`,
+              text: pack.mounted ? (zh ? '🟢 已挂载' : '🟢 Mounted') : (zh ? '⚪ 已卸挂' : '⚪ Unmounted'),
+            });
         const stats = zh
           ? `${pack.active} 活跃 · ${pack.suppressed} 归档 · ${pack.pinned} 红线 · ${pack.human_verified} 人工确认`
           : `${pack.active} active · ${pack.suppressed} archived · ${pack.pinned} pinned · ${pack.human_verified} human`;
+        const iconPrefix = pack.module_type === 'topic' ? '#' : pack.module_type === 'env' ? '🖥 ' : isCore ? '🧠 ' : '📦 ';
         return el('tr', {}, [
-          el('td', {}, [el('strong', { text: pack.module_type === 'topic' ? `#${pack.name}` : pack.name }), ' ', badge]),
+          el('td', {}, [el('strong', { text: `${iconPrefix}${pack.name}` }), ' ', badge]),
           el('td', { className: 'muted', text: stats }),
           el('td', {}, btns),
         ]);
@@ -107,10 +113,11 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
       ])));
       const tbody = el('tbody');
       if (data.core) tbody.appendChild(renderPackRow(data.core, true));
+      for (const ev of data.envs || []) tbody.appendChild(renderPackRow(ev, false));
       for (const sc of data.scopes || []) tbody.appendChild(renderPackRow(sc, false));
       for (const tp of data.topics || []) tbody.appendChild(renderPackRow(tp, false));
       tbl.appendChild(tbody);
-      modCard.appendChild(tbl);
+      modCard.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) {
       modCard.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }

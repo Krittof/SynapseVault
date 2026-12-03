@@ -180,7 +180,7 @@ class MemoryStore:
         machine: str = "local", session_ref: str = "", valid_from: float | None = None,
         valid_until: float | None = None, pinned: bool = False, importance: float = 1.0,
         source_authority: str | None = None, event_time: float | None = None,
-        actor: str = "agent", allow_resurrect: bool = False,
+        actor: str = "agent", allow_resurrect: bool = False, restore_if_suppressed: bool = False,
     ) -> dict[str, Any]:
         content, kind, scope = validate_content(content), validate_kind(kind), normalize_scope(scope)
         terms = validate_search_terms(search_terms)
@@ -212,20 +212,23 @@ class MemoryStore:
             if dup is not None:
                 existing_terms = json.loads(dup["search_terms"] or "[]")
                 merged = validate_search_terms([*existing_terms, *terms])
-                if merged != existing_terms or (topic and not dup["topic"]):
-                    new_ver = int(dup["version"]) + 1
+                need_restore = restore_if_suppressed and int(dup["suppressed"] or 0) == 1
+                if merged != existing_terms or (topic and not dup["topic"]) or need_restore:
+                    new_ver = int(dup["version"]) + (1 if (merged != existing_terms or (topic and not dup["topic"])) else 0)
                     rev = self.db.bump_revision(conn)
+                    sup_val = 0 if need_restore else int(dup["suppressed"] or 0)
+                    sup_rev = int(dup["suppressed_revision"] or 0) + (1 if need_restore else 0)
                     conn.execute(
-                        "UPDATE memories SET search_terms=?, topic=?, version=?, updated_rev=?, updated_at=? WHERE id=?",
-                        (json.dumps(merged, ensure_ascii=False), topic or dup["topic"], new_ver, rev, now, dup["id"]),
+                        "UPDATE memories SET search_terms=?, topic=?, version=?, suppressed=?, suppressed_revision=?, source_authority=?, updated_rev=?, updated_at=? WHERE id=?",
+                        (json.dumps(merged, ensure_ascii=False), topic or dup["topic"], new_ver, sup_val, sup_rev, auth if need_restore else (dup["source_authority"] or auth), rev, now, dup["id"]),
                     )
                     conn.execute(
                         "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
-                        "VALUES(?, ?, 'correct', ?, ?, ?, ?)",
-                        (dup["id"], new_ver, dup["content"], json.dumps(merged, ensure_ascii=False), actor, now),
+                        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (dup["id"], new_ver, "restore" if need_restore else "correct", dup["content"], json.dumps(merged, ensure_ascii=False), actor, now),
                     )
                     dup = conn.execute("SELECT * FROM memories WHERE id=?", (dup["id"],)).fetchone()
-                return {**self._row_to_dict(dup), "deduplicated": True}
+                return {**self._row_to_dict(dup), "deduplicated": True, "restored_from_suppressed": bool(need_restore)}
 
             rev = self.db.bump_revision(conn)
             cur = conn.execute(
@@ -264,12 +267,14 @@ class MemoryStore:
         kind: str | None = None, topic: str | None = None, machine: str | None = None,
         source_client: str | None = None, source_authority: str | None = None,
         pinned_only: bool = False, since_rev: int | None = None,
+        bound_machine: str | None = None,
         limit: int = 10_000, offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
-        if scopes is not None:
-            sc_sql = build_scope_filter_sql(scopes)
+        if scopes is not None or bound_machine is not None:
+            eff_sc = list(scopes) if scopes is not None else ([normalize_scope(scope)] if scope is not None else None)
+            sc_sql = build_scope_filter_sql(eff_sc, bound_machine=bound_machine)
             if sc_sql is not None:
                 if sc_sql[0] == "1=0":
                     return []
@@ -449,15 +454,21 @@ class MemoryStore:
 
     # --- Delegated Vector Operations ---
 
-    def save_vectors_batch(self, items: list[dict[str, Any]]) -> dict[str, Any]:
-        return self.vectors.save_batch(items, lambda fp: validate_label(fp, "fingerprint", max_len=128))
+    def save_vectors_batch(
+        self, items: list[dict[str, Any]], *, allowed_scopes: Iterable[str] | None = None, bound_machine: str | None = None
+    ) -> dict[str, Any]:
+        return self.vectors.save_batch(
+            items, lambda fp: validate_label(fp, "fingerprint", max_len=128),
+            allowed_scopes=allowed_scopes, bound_machine=bound_machine,
+        )
 
     def list_missing_vectors(
-        self, fingerprint: str, *, scope: str | None = None, scopes: Iterable[str] | None = None, limit: int = 256
+        self, fingerprint: str, *, scope: str | None = None, scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None, limit: int = 256,
     ) -> list[dict[str, Any]]:
         fp = validate_label(fingerprint, "fingerprint", max_len=128)
-        eff_scopes = sorted({normalize_scope(s) for s in scopes if s}) if scopes is not None else ([normalize_scope(scope)] if scope is not None else None)
-        return self.vectors.list_missing(fp, scopes=eff_scopes, limit=limit)
+        eff_scopes = [s.strip() for s in scopes if isinstance(s, str) and s.strip()] if scopes is not None else ([normalize_scope(scope)] if scope is not None else None)
+        return self.vectors.list_missing(fp, scopes=eff_scopes, bound_machine=bound_machine, limit=limit)
 
     def get_vectors_batch(self, pairs: list[tuple[int, int]], fingerprint: str) -> dict[int, array]:
         return self.vectors.get_batch(pairs, validate_label(fingerprint, "fingerprint", max_len=128))

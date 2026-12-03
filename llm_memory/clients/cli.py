@@ -67,7 +67,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_d.add_argument("--port", type=int, default=DEFAULT_PORT)
     p_d.add_argument("--token-file", default=None)
 
-    p_m = sub.add_parser("mcp", help="Run 12-tool MCP stdio server")
+    p_m = sub.add_parser("mcp", help="Run 21-tool MCP stdio server")
     p_m.add_argument("--origin", default=None)
     p_m.add_argument("--hub", default=None)
     p_m.add_argument("--token-file", default=None)
@@ -90,6 +90,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_s = sub.add_parser("search", help="Run Tier 0 search (with MMR diversity reranking)")
     p_s.add_argument("query")
     p_s.add_argument("--scope", default="personal")
+    p_s.add_argument("--machine", default="local")
     p_s.add_argument("--no-personal", action="store_true")
     p_s.add_argument("--limit", type=int, default=5)
     p_s.add_argument("--no-mmr", action="store_true", help="Disable MMR diversity reranking")
@@ -209,6 +210,23 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_mig.add_argument("--v2-db", default=None)
     p_mig.add_argument("--gguf-model", default=None)
 
+    p_rv = sub.add_parser("reviews", help="Inspect or resolve pending machine-env (`env:<machine>`) review items")
+    rv_sub = p_rv.add_subparsers(dest="rcmd", required=True)
+    p_rvl = rv_sub.add_parser("list")
+    p_rvl.add_argument("--kind", dest="review_kind", choices=["machine_env_candidate", "staged_promotion"], default=None)
+    p_rvl.add_argument("--limit", type=int, default=50)
+    p_rvd = rv_sub.add_parser("decide")
+    p_rvd.add_argument("event_id", type=int)
+    p_rvd.add_argument("--decision", required=True, choices=["approve_env", "keep_project", "promote_personal", "discard"])
+    p_rvd.add_argument("--target-scope", default=None)
+    p_rvd.add_argument("--content", default=None)
+    p_rvd.add_argument("--topic", default=None)
+    p_rva = rv_sub.add_parser("approve-all")
+    p_rva.add_argument("--kind", dest="review_kind", choices=["machine_env_candidate", "staged_promotion"], default="machine_env_candidate")
+    p_rva.add_argument("--target-scope", default=None)
+    p_rva.add_argument("--expected-ids", default=None, help="Comma-separated pending event IDs to approve")
+    p_rva.add_argument("--yes", action="store_true", help="Confirm batch approval")
+
     p_hk = sub.add_parser("hook-inject", help="Fail-closed per-turn memory recall helper for Agent prompt hooks")
     p_hk.add_argument("--origin", default=f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
     p_hk.add_argument("--token-file", default=None)
@@ -308,6 +326,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 include_superseded=bool(args.include_superseded),
                 record_trace=True,
                 trace_client="cli",
+                trace_machine=args.machine,
                 trace_channel="cli_search",
             )
         finally:
@@ -453,6 +472,24 @@ def _run_cli(argv: list[str] | None = None) -> int:
             out = verify_backup(args.backup_path, passphrase=pp)
         else:
             out = restore_backup(args.backup_path, args.target, passphrase=pp, overwrite=args.overwrite)
+    elif args.cmd == "reviews":
+        from ..core.inbox import InboxService
+        from ..core.reviews import approve_all_reviews, decide_review, list_pending_reviews
+
+        ib = InboxService(store)
+        if args.rcmd == "list":
+            items = list_pending_reviews(store, review_kind=args.review_kind, limit=args.limit)
+            out = {"items": items, "count": len(items)}
+        elif args.rcmd == "decide":
+            out = decide_review(
+                store, ib, args.event_id, decision=args.decision,
+                target_scope=args.target_scope, content=args.content, topic=args.topic, actor="cli",
+            )
+        else:
+            if not args.yes:
+                raise ValueError("Pass --yes to confirm batch approve-all")
+            exp_ids = [int(x.strip()) for x in args.expected_ids.split(",") if x.strip()] if args.expected_ids else None
+            out = approve_all_reviews(store, ib, expected_ids=exp_ids, review_kind=args.review_kind, target_scope=args.target_scope, actor="cli")
     else:
         raise SystemExit(2)
 

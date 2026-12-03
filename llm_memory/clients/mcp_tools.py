@@ -6,6 +6,7 @@ from typing import Any
 
 from ..core.batch_ops import BATCH_ACTIONS
 from ..core.modules import MODULE_ACTIONS
+from ..core.reviews import REVIEW_DECISIONS, REVIEW_KINDS
 from ..core.store import KINDS, RELATION_TYPES, SOURCE_AUTHORITIES
 
 TOOLS: list[dict[str, Any]] = [
@@ -354,6 +355,28 @@ TOOLS: list[dict[str, Any]] = [
                 "dry_run": {"type": "boolean", "default": True},
                 "confirm_token": {"type": "string"},
                 "batch_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_reviews",
+        "description": "Inspect and resolve pending machine-env (`env:<machine>`) or staged promotion human reviews one by one or approve all with batch rollback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "decide", "approve_all"], "default": "list"},
+                "event_id": {"type": "integer", "minimum": 1},
+                "decision": {"type": "string", "enum": list(REVIEW_DECISIONS)},
+                "review_kind": {"type": "string", "enum": list(REVIEW_KINDS)},
+                "target_scope": {"type": "string"},
+                "content": {"type": "string"},
+                "topic": {"type": "string"},
+                "kind": {"type": "string", "enum": list(KINDS)},
+                "search_terms": {"type": "array", "items": {"type": "string"}},
+                "expected_ids": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
             },
             "additionalProperties": False,
         },

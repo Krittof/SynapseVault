@@ -100,14 +100,17 @@ export function el(tag, attrs = {}, children = []) {
   return node;
 }
 
-export function openDialog(title, bodyNodes) {
+let activeDialogOnClose = null;
+
+export function openDialog(title, bodyNodes, { onClose = null } = {}) {
   const modal = document.getElementById('dialogModal');
   const box = document.getElementById('dialogContent');
+  activeDialogOnClose = typeof onClose === 'function' ? onClose : null;
   box.innerHTML = '';
   box.appendChild(
     el('div', { className: 'row-between', style: 'margin-bottom:10px;' }, [
       el('h3', { text: title, style: 'margin:0;' }),
-      el('button', { type: 'button', className: 'btn btn-sm', text: '×', onClick: closeDialog }),
+      el('button', { type: 'button', className: 'btn btn-sm', text: '×', onClick: () => closeDialog() }),
     ]),
   );
   for (const n of Array.isArray(bodyNodes) ? bodyNodes : [bodyNodes]) {
@@ -116,8 +119,15 @@ export function openDialog(title, bodyNodes) {
   modal.classList.remove('hidden');
 }
 
-export function closeDialog() {
-  document.getElementById('dialogModal')?.classList.add('hidden');
+export function closeDialog({ silent = false } = {}) {
+  const modal = document.getElementById('dialogModal');
+  const wasOpen = modal && !modal.classList.contains('hidden');
+  modal?.classList.add('hidden');
+  const cb = activeDialogOnClose;
+  activeDialogOnClose = null;
+  if (wasOpen && !silent && cb) {
+    try { cb(); } catch { /* ignore */ }
+  }
 }
 
 export function helpIcon(helpKey) {

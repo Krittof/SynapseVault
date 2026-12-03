@@ -41,6 +41,7 @@ from ..core.recall_trace import RecallTraceService
 from ..core.relations import RelationsService
 from ..core.retrieval import AdaptiveRetriever
 from ..core.store import ConflictError, MemoryStore, NotFoundError
+from ..core.validators import ScopeForbiddenError
 from .routes_admin import handle_admin_route
 from .routes_core import handle_core_route
 from .routes_dsh_compat import DshCompatBridge, handle_dsh_compat_route
@@ -441,6 +442,8 @@ class _DaemonHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "not_found", str(exc))
         except ConflictError as exc:
             self._send_error_json(409, "conflict", str(exc))
+        except ScopeForbiddenError as exc:
+            self._send_error_json(403, "scope_forbidden", str(exc))
         except PermissionError as exc:
             self._send_error_json(409, "locked", str(exc))
         except (ValueError, KeyError, json.JSONDecodeError) as exc:

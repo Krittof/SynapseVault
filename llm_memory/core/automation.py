@@ -30,8 +30,9 @@ from .curation_rules import (
 from .governance import active_blocked_terms, is_record_included, load_governance
 from .inbox import InboxService
 from .platform_paths import CONFIG_VERSION, load_protected_bytes, save_protected_bytes
-from .policy import assert_content_safe
+from .reviews import stage_curated_batch_candidates
 from .store import KINDS, MemoryStore
+from .validators import env_scope_for_machine
 
 _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -412,7 +413,7 @@ class AutomationManager:
                 scopes = [str(r["scope"]) for r in rows]
 
         total_created = total_consolidated = total_skipped = 0
-        total_promoted = total_staged = total_demoted = total_relations = 0
+        total_promoted = total_staged = total_staged_env = total_demoted = total_relations = 0
         batch_ids: list[str] = []
         processed_scopes: list[str] = []
 
@@ -424,92 +425,86 @@ class AutomationManager:
                 claim=True, exclude_staged_promotions=True,
             )
             events = packet.get("inbox_events") or []
+            blocked_ids = [int(i) for i in (packet.get("blocked_inbox_ids") or [])]
+            if blocked_ids:
+                total_skipped += self.inbox.mark_events(blocked_ids, "skipped")["updated"]
             if not events:
                 continue
-            all_ids = [int(e["id"]) for e in events]
             claim_tok = packet.get("claim_token")
+            uncommitted_ids = {int(e["id"]) for e in events}
+            by_machine: dict[str, list[dict[str, Any]]] = {}
+            for ev in events:
+                by_machine.setdefault(str(ev.get("machine") or "local"), []).append(ev)
             try:
-                existing = self.store.list_memories(scope=sc, limit=15)
-                existing_personal = self.store.list_memories(scope="personal", limit=10) if sc != "personal" else []
-                context_mems = [*existing[:15], *existing_personal[:10]]
-                allowed_existing_ids = {int(m["id"]) for m in context_mems}
-                hv_ids = {int(m["id"]) for m in context_mems if m.get("source_authority") == "human_verified"}
-                ex_scopes = {int(m["id"]): str(m["scope"]) for m in context_mems}
-                user_prompt = json.dumps(
-                    {
-                        "scope": sc,
-                        "existing_topics": packet.get("existing_topics") or [],
-                        "existing_memories": [
-                            {"id": m["id"], "scope": m["scope"], "authority": m.get("source_authority"), "content": m["content"][:220]}
-                            for m in context_mems
-                        ],
-                        "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in events],
-                    },
-                    ensure_ascii=False,
-                )
-                raw_reply = _call_chat_completions(
-                    url=url, model=model, api_key=api_key,
-                    messages=[
-                        {"role": "system", "content": CURATOR_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    timeout_s=timeout_s, max_tokens=1600,
-                )
-                parsed = _parse_json_object(raw_reply)
-                raw_skips = parsed.get("skip_inbox_ids") if isinstance(parsed.get("skip_inbox_ids"), list) else []
-                skip_set = {i for i in raw_skips if type(i) is int and i in all_ids}
-                skip_set.update(int(i) for i in (packet.get("blocked_inbox_ids") or []))
-                keep_ids = [i for i in all_ids if i not in skip_set]
-                batch_id = make_curate_batch_id()
-                sanitized = sanitize_curated_batch(
-                    parsed, current_scope=sc, batch_id=batch_id, auto_promote_mode=promote_mode,
-                    allowed_existing_ids=allowed_existing_ids, human_verified_ids=hv_ids, existing_scopes=ex_scopes,
-                )
-                clean_mems, staged_promos, clean_rels = sanitized["memories"], sanitized["staged_promotions"], sanitized["relations"]
-                if not clean_mems and not staged_promos and keep_ids:
-                    skip_set.update(keep_ids)
-                    keep_ids = []
-                blocked_terms = active_blocked_terms(self.store)
-                for sp in staged_promos:
-                    assert_content_safe(sp["content"], sp.get("search_terms"), blocked_terms=blocked_terms)
-                    self.inbox.enqueue(
-                        sp["content"], scope="personal", source_client="llm-auto-curator", machine="local",
-                        session_ref=f"staged_promo:{sc}"[:120],
-                        metadata={
-                            "requires_human_confirm": True, "promoted_from": sp.get("promoted_from", sc),
-                            "suggested_kind": sp["kind"], "topic": sp["topic"],
-                            "source_authority": sp["source_authority"], "search_terms": sp.get("search_terms") or [],
-                        },
+                for batch_machine, m_events in by_machine.items():
+                    all_ids = [int(e["id"]) for e in m_events]
+                    env_sc = env_scope_for_machine(batch_machine)
+                    existing = self.store.list_memories(scope=sc, limit=15)
+                    existing_personal = self.store.list_memories(scope="personal", limit=8) if sc != "personal" else []
+                    existing_env = self.store.list_memories(scope=env_sc, limit=8) if sc != env_sc else []
+                    context_mems = [*existing[:15], *existing_personal[:8], *existing_env[:8]]
+                    allowed_existing_ids = {int(m["id"]) for m in context_mems}
+                    hv_ids = {int(m["id"]) for m in context_mems if m.get("source_authority") == "human_verified"}
+                    ex_scopes = {int(m["id"]): str(m["scope"]) for m in context_mems}
+                    user_prompt = json.dumps({
+                        "scope": sc, "machine": batch_machine, "existing_topics": packet.get("existing_topics") or [],
+                        "existing_memories": [{"id": m["id"], "scope": m["scope"], "authority": m.get("source_authority"), "content": m["content"][:220]} for m in context_mems],
+                        "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in m_events],
+                    }, ensure_ascii=False)
+                    raw_reply = _call_chat_completions(
+                        url=url, model=model, api_key=api_key,
+                        messages=[{"role": "system", "content": CURATOR_SYSTEM_PROMPT}, {"role": "user", "content": user_prompt}],
+                        timeout_s=timeout_s, max_tokens=1600,
                     )
-                    total_staged += 1
-                commit_res = self.inbox.commit(
-                    {
-                        "claim_token": claim_tok, "memories": clean_mems, "relations": clean_rels,
-                        "inbox_ids": keep_ids, "skip_inbox_ids": sorted(skip_set),
-                    },
-                    default_scope=sc, actor="llm-auto-curator",
-                )
+                    parsed = _parse_json_object(raw_reply)
+                    raw_skips = parsed.get("skip_inbox_ids") if isinstance(parsed.get("skip_inbox_ids"), list) else []
+                    skip_set = {i for i in raw_skips if type(i) is int and i in all_ids}
+                    keep_ids = [i for i in all_ids if i not in skip_set]
+                    batch_id = make_curate_batch_id()
+                    sanitized = sanitize_curated_batch(
+                        parsed, current_scope=sc, batch_id=batch_id, auto_promote_mode=promote_mode,
+                        machine=batch_machine, allowed_existing_ids=allowed_existing_ids,
+                        human_verified_ids=hv_ids, existing_scopes=ex_scopes,
+                    )
+                    clean_mems, staged_promos = sanitized["memories"], sanitized["staged_promotions"]
+                    env_cands, clean_rels = sanitized.get("machine_env_candidates") or [], sanitized["relations"]
+                    if not clean_mems and not staged_promos and not env_cands and keep_ids:
+                        skip_set.update(keep_ids)
+                        keep_ids = []
+                    st_p, st_e = stage_curated_batch_candidates(
+                        self.store, self.inbox, current_scope=sc, batch_machine=batch_machine,
+                        staged_promotions=staged_promos, machine_env_candidates=env_cands,
+                    )
+                    total_staged += st_p
+                    total_staged_env += st_e
+                    if not clean_mems and (st_p + st_e) == 0 and (staged_promos or env_cands):
+                        raise RuntimeError("All staged review items failed safety/validation checks")
+                    commit_res = self.inbox.commit(
+                        {"claim_token": claim_tok, "memories": clean_mems, "relations": clean_rels, "inbox_ids": keep_ids, "skip_inbox_ids": sorted(skip_set)},
+                        default_scope=sc, actor="llm-auto-curator",
+                    )
+                    uncommitted_ids.difference_update(all_ids)
+                    created_ids = [int(x) for x in (commit_res.get("created_ids") or [])]
+                    if created_ids:
+                        record_external_batch(
+                            self.store, batch_id=batch_id, action="auto_curate", actor="llm-auto-curator",
+                            after_ids=created_ids, filter_dict={"scope": sc, "machine": batch_machine},
+                            params={"promote_mode": promote_mode, "promoted_auto": sanitized["promoted_auto"], "demoted_leaks": sanitized["demoted_leaks"]},
+                        )
+                        batch_ids.append(batch_id)
+                    total_created += len(created_ids)
+                    total_consolidated += int(commit_res.get("inbox_consolidated") or 0)
+                    total_skipped += int(commit_res.get("inbox_skipped") or 0)
+                    total_promoted += int(sanitized["promoted_auto"])
+                    total_demoted += int(sanitized["demoted_leaks"])
+                    total_relations += int(commit_res.get("relations_added") or 0)
             except Exception:
-                # Never strand claimed inbox events on LLM timeout/parse/staging failure
-                try:
-                    self.inbox.mark_events(all_ids, "pending", claim_token=claim_tok)
-                except Exception:
-                    pass
+                if uncommitted_ids:
+                    try:
+                        self.inbox.mark_events(sorted(uncommitted_ids), "pending", claim_token=claim_tok)
+                    except Exception:
+                        pass
                 raise
-            created_ids = [int(x) for x in (commit_res.get("created_ids") or [])]
-            if created_ids:
-                record_external_batch(
-                    self.store, batch_id=batch_id, action="auto_curate", actor="llm-auto-curator",
-                    after_ids=created_ids, filter_dict={"scope": sc},
-                    params={"promote_mode": promote_mode, "promoted_auto": sanitized["promoted_auto"], "demoted_leaks": sanitized["demoted_leaks"]},
-                )
-                batch_ids.append(batch_id)
-            total_created += len(created_ids)
-            total_consolidated += int(commit_res.get("inbox_consolidated") or 0)
-            total_skipped += int(commit_res.get("inbox_skipped") or 0)
-            total_promoted += int(sanitized["promoted_auto"])
-            total_demoted += int(sanitized["demoted_leaks"])
-            total_relations += int(commit_res.get("relations_added") or 0)
             processed_scopes.append(sc)
 
         if total_created > 0 and self._on_committed is not None:
@@ -523,6 +518,7 @@ class AutomationManager:
             "created_memories": total_created,
             "promoted_to_personal": total_promoted,
             "staged_promotions": total_staged,
+            "staged_machine_env": total_staged_env,
             "demoted_leaks": total_demoted,
             "relations_added": total_relations,
             "batch_ids": batch_ids,

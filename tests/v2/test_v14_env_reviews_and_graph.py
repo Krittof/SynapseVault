@@ -1,0 +1,469 @@
+"""v1.4.0 tests:
+  - 3-Layer Scope Model (`personal` / `env:<machine>` / `project:<slug>`) + cross-machine isolation
+  - Deterministic Curation Split: project slug leak -> project, machine/network/path -> staged `machine_env_candidate`
+  - One-by-one human review decisions + inline edits + double-decide conflict + RBAC 403
+  - One-click Approve All bound to `expected_ids` + atomic Batch Rollback (reverts memories & restores pending reviews)
+  - Modular Packs `envs` bucket + unmount/remount live recall effect
+  - Enriched `/v1/graph` 2D/3D metadata (`mounted`, `scope_kind`, `source_authority`, `pinned`, `edge_count`)
+  - HTTP + 21-tool MCP + CLI + WebUI static assets parity
+"""
+
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+import urllib.request
+
+from llm_memory.clients.http_client import MemoryHttpClient
+from llm_memory.clients.mcp_stdio import DaemonMCPBackend, MCPStdioHandler
+from llm_memory.core.auth import TokenManager
+from llm_memory.core.automation import AutomationManager
+from llm_memory.core.batch_ops import BatchRemediationService
+from llm_memory.core.db import DatabaseManager
+from llm_memory.core.graph3d import project_graph_3d
+from llm_memory.core.inbox import InboxService
+from llm_memory.core.modules import apply_module_action, list_memory_modules
+from llm_memory.core.relations import RelationsService
+from llm_memory.core.retrieval import AdaptiveRetriever
+from llm_memory.core.reviews import approve_all_reviews, count_pending_reviews, decide_review, list_pending_reviews, stage_review_item
+from llm_memory.core.store import MemoryStore
+from llm_memory.core.validators import classify_scope_kind, env_scope_for_machine
+from llm_memory.server.daemon import MemoryDaemonServer
+
+
+class TestV14EnvReviewsAndGraph(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="sv-v14-")
+        self.root = Path(self._tmp.name)
+        self.db_path = self.root / "memory.sqlite3"
+        self.store = MemoryStore(DatabaseManager(self.db_path))
+        self.rels = RelationsService(self.store)
+        self.inbox = InboxService(self.store, self.rels)
+        self.ret = AdaptiveRetriever(self.store, relations=self.rels)
+        self.batch = BatchRemediationService(self.store, self.rels)
+
+    def tearDown(self) -> None:
+        self.ret.close()
+        self._tmp.cleanup()
+
+    def test_env_scope_joint_recall_machine_isolation_and_unmount(self) -> None:
+        self.assertEqual(env_scope_for_machine("Dev-Box_01"), "env:dev-box-01")
+        self.assertEqual(classify_scope_kind("personal"), "core")
+        self.assertEqual(classify_scope_kind("env:dev-box-01"), "env")
+        self.assertEqual(classify_scope_kind("project:acme"), "project")
+
+        m_local_env = self.store.add_memory(
+            "Local HTTP proxy runs on 127.0.0.1:12450 for GitHub API calls.",
+            scope="env:dev-box-01", topic="network", source_authority="human_verified",
+        )
+        m_other_env = self.store.add_memory(
+            "Other laptop proxy runs on 127.0.0.1:9999 for GitHub API calls.",
+            scope="env:other-laptop", topic="network", source_authority="human_verified",
+        )
+        m_proj = self.store.add_memory(
+            "Acme API client uses GitHub webhooks.",
+            scope="project:acme", topic="api",
+        )
+
+        # On dev-box-01 inside project:acme -> includes project:acme + env:dev-box-01 + personal, excludes env:other-laptop
+        res = self.ret.search("GitHub API proxy", scope="project:acme", trace_machine="Dev-Box_01", limit=10)
+        ids = [r["id"] for r in res["results"]]
+        self.assertIn(m_local_env["id"], ids)
+        self.assertIn(m_proj["id"], ids)
+        self.assertNotIn(m_other_env["id"], ids)
+
+        # Strict RBAC token limited to project:acme MUST NOT receive env:dev-box-01
+        res_rbac = self.ret.search(
+            "GitHub API proxy", scope="project:acme", trace_machine="Dev-Box_01",
+            allowed_scopes=["project:acme"], limit=10,
+        )
+        self.assertNotIn(m_local_env["id"], [r["id"] for r in res_rbac["results"]])
+
+        # Modular packs list envs separately & unmount immediately hides env:dev-box-01
+        mods = list_memory_modules(self.store)
+        env_names = [e["name"] for e in mods["envs"]]
+        self.assertIn("env:dev-box-01", env_names)
+        apply_module_action(self.store, action="unmount", scope="env:dev-box-01")
+        res_unm = self.ret.search("GitHub API proxy", scope="project:acme", trace_machine="Dev-Box_01", limit=10)
+        self.assertNotIn(m_local_env["id"], [r["id"] for r in res_unm["results"]])
+
+        apply_module_action(self.store, action="remount", scope="env:dev-box-01")
+        res_rem = self.ret.search("GitHub API proxy", scope="project:acme", trace_machine="Dev-Box_01", limit=10)
+        self.assertIn(m_local_env["id"], [r["id"] for r in res_rem["results"]])
+
+    def test_curation_split_machine_env_candidates_and_one_by_one_plus_approve_all_rollback(self) -> None:
+        self.inbox.enqueue(
+            "Use http://127.0.0.1:12450 proxy, FFmpeg at D:\\tools\\ffmpeg\\bin\\ffmpeg.exe, client-nova DB 10.0.2.9, and prefer concise answers.",
+            scope="project:client-nova", source_client="cursor", machine="workstation-a",
+        )
+        mock_reply = {
+            "memories": [
+                {
+                    "content": "Always respond with conclusions first and concise steps.",
+                    "scope": "personal", "kind": "user_profile", "topic": "style",
+                    "source_authority": "human_verified", "search_terms": ["concise"],
+                },
+                {
+                    "content": "Local proxy for outbound GitHub requests is 127.0.0.1:12450.",
+                    "scope": "personal", "kind": "episode", "topic": "network",
+                    "source_authority": "code_observed", "search_terms": ["proxy", "12450"],
+                },
+                {
+                    "content": "FFmpeg binary is installed at D:\\tools\\ffmpeg\\bin\\ffmpeg.exe.",
+                    "scope": "personal", "kind": "episode", "topic": "toolchain",
+                    "source_authority": "code_observed", "search_terms": ["ffmpeg"],
+                },
+                {
+                    "content": "client-nova staging DB runs at 10.0.2.9.",
+                    "scope": "personal", "kind": "episode", "topic": "db",
+                    "source_authority": "code_observed", "search_terms": ["client-nova", "db"],
+                },
+            ],
+            "relations": [],
+            "skip_inbox_ids": [],
+        }
+
+        class _FakeLLM(BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                body = json.dumps({"choices": [{"message": {"content": json.dumps(mock_reply)}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = HTTPServer(("127.0.0.1", 0), _FakeLLM)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            auto = AutomationManager(self.store, self.inbox)
+            auto.update_config({"llm_url": f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions", "llm_model": "mock"})
+            res = auto.run_curate_once(scope="project:client-nova")
+            self.assertEqual(res["created_memories"], 2)  # 1 clean personal + 1 demoted project-slug leak
+            self.assertEqual(res["promoted_to_personal"], 1)
+            self.assertEqual(res["demoted_leaks"], 1)
+            self.assertEqual(res["staged_machine_env"], 2)  # proxy + ffmpeg staged for user modal!
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+        # Staged machine-env candidates MUST NOT be pulled by auto-curation on next tick
+        pulled = self.inbox.pull(scope="env:workstation-a", claim=False, exclude_staged_promotions=True)
+        self.assertEqual(len(pulled["inbox_events"]), 0)
+
+        pending = list_pending_reviews(self.store)
+        self.assertEqual(len(pending), 2)
+        self.assertEqual(count_pending_reviews(self.store)["machine_env_candidate"], 2)
+
+        # Decide item #1 one-by-one (with inline content polish) -> env:workstation-a
+        first = pending[0]
+        d1 = decide_review(
+            self.store, self.inbox, first["id"],
+            decision="approve_env", content="Proxy for GitHub on workstation-a is 127.0.0.1:12450.", actor="admin",
+        )
+        self.assertEqual(d1["target_scope"], "env:workstation-a")
+        self.assertEqual(d1["memory"]["source_authority"], "human_verified")
+        self.assertFalse(d1["memory"]["pinned"])
+
+        # Double-decide MUST fail with ConflictError
+        with self.assertRaises(Exception):
+            decide_review(self.store, self.inbox, first["id"], decision="approve_env", actor="admin")
+
+        # Stage one more unseen candidate, then call approve_all with expected_ids=[second["id"]]
+        second = pending[1]
+        third = stage_review_item(
+            self.store, self.inbox,
+            content="Internal GPU box at 192.168.1.88.", suggested_scope="env:workstation-a",
+            source_scope="project:client-nova", machine="workstation-a",
+            detected_signals=[{"code": "private_ip", "match": "192.168.1.88"}],
+        )
+        all_res = approve_all_reviews(self.store, self.inbox, expected_ids=[second["id"]], actor="admin")
+        self.assertEqual(all_res["approved"], 1)
+        self.assertIsNotNone(all_res["batch_id"])
+
+        # Third unseen candidate MUST remain pending!
+        rem = list_pending_reviews(self.store)
+        self.assertEqual([x["id"] for x in rem], [third["id"]])
+
+        # Rollback the Approve All batch -> suppresses created memory AND restores second event to pending!
+        rb = self.batch.rollback_batch(all_res["batch_id"], actor="admin")
+        self.assertEqual(rb["reverted"], 1)
+        self.assertTrue(self.store.get_memory(all_res["created_ids"][0])["suppressed"])
+        rem_after_rb = [x["id"] for x in list_pending_reviews(self.store)]
+        self.assertIn(second["id"], rem_after_rb)
+
+    def test_enriched_graph_http_reviews_mcp_and_webui_assets(self) -> None:
+        m1 = self.store.add_memory("Core personal preference", scope="personal", topic="style", source_authority="human_verified", pinned=True)
+        m2 = self.store.add_memory("Proxy 127.0.0.1:12450", scope="env:local", topic="network", source_authority="code_observed")
+        m3 = self.store.add_memory("Client alpha billing", scope="project:alpha", topic="billing", source_authority="doc_extracted")
+        self.rels.add_relation(m2["id"], m1["id"], "elaborates")
+        apply_module_action(self.store, action="unmount", scope="project:alpha")
+
+        g = project_graph_3d(self.store, self.rels)
+        by_id = {p["id"]: p for p in g["points"]}
+        self.assertEqual(by_id[m1["id"]]["scope_kind"], "core")
+        self.assertTrue(by_id[m1["id"]]["pinned"])
+        self.assertTrue(by_id[m1["id"]]["mounted"])
+        self.assertEqual(by_id[m2["id"]]["scope_kind"], "env")
+        self.assertEqual(by_id[m2["id"]]["edge_count"], 1)
+        self.assertEqual(by_id[m3["id"]]["scope_kind"], "project")
+        self.assertFalse(by_id[m3["id"]]["mounted"])
+
+        tm = TokenManager(self.store)
+        admin_tok = tm.issue_token(role="admin", client_name="admin-v14", allowed_scopes=["*"])["token"]
+        curator_tok = tm.issue_token(role="curator", client_name="cur-v14", allowed_scopes=["*"])["token"]
+        srv = MemoryDaemonServer(("127.0.0.1", 0), self.store)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            origin = f"http://127.0.0.1:{port}"
+            http = MemoryHttpClient(origin, admin_tok)
+            staged = http.request("POST", "/v1/reviews/stage", {
+                "content": "LAN mirror at 192.168.10.5:8080",
+                "suggested_scope": "env:local",
+                "source_scope": "project:alpha",
+                "topic": "network",
+                "detected_signals": [{"code": "private_ip", "match": "192.168.10.5"}],
+            })
+            st = http.request("GET", "/v1/status")
+            self.assertEqual(st["pending_reviews"]["machine_env_candidate"], 1)
+
+            # Curator MUST get 403 trying to decide or approve-all human reviews
+            c_http = MemoryHttpClient(origin, curator_tok)
+            with self.assertRaises(Exception) as err_ctx:
+                c_http.request("POST", f"/v1/reviews/{staged['id']}/decide", {"decision": "approve_env"})
+            self.assertIn("403", str(err_ctx.exception))
+            c_http.close()
+
+            # MCP 21st tool `memory_reviews` parity
+            backend = DaemonMCPBackend(origin, admin_tok)
+            handler = MCPStdioHandler(backend)
+            tlist = handler.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            names = {t["name"] for t in tlist["result"]["tools"]}
+            self.assertEqual(len(names), 21)
+            self.assertIn("memory_reviews", names)
+
+            mlist = handler.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "memory_reviews", "arguments": {"action": "list"}}})
+            self.assertEqual(mlist["result"]["structuredContent"]["count"], 1)
+
+            mdec = handler.handle({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "memory_reviews", "arguments": {"action": "decide", "event_id": staged["id"], "decision": "approve_env"}},
+            })
+            self.assertEqual(mdec["result"]["structuredContent"]["target_scope"], "env:local")
+
+            # Verify new WebUI static assets are served cleanly with CSP
+            for asset in ("/lib/env_review_modal.js", "/lib/graph_engine.js", "/views/graph2d.js"):
+                with urllib.request.urlopen(f"{origin}{asset}", timeout=3.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertGreater(len(resp.read()), 500)
+
+            backend.close()
+            http.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_round1_p0_p1_security_and_rollback_regressions(self) -> None:
+        from llm_memory.core.curation_rules import sanitize_curated_batch
+        from llm_memory.core.policy import ContentBlockedError, assert_content_safe
+        from llm_memory.core.validators import ScopeForbiddenError, normalize_scope
+
+        # P0-5: Wildcards and empty env scopes rejected by normalize_scope
+        for bad in ("*", "project:*", "env:*", "env:", "env:   "):
+            with self.assertRaises(ValueError, msg=f"Should reject scope: {bad!r}"):
+                normalize_scope(bad)
+        self.assertEqual(normalize_scope("env:Dev_Box_01"), "env:dev-box-01")
+
+        # P0-3: build_recall_packet MUST forward trace_machine (no env:local leak to workstation-b)
+        m_loc = self.store.add_memory("Local proxy zeta77 on 127.0.0.1:12450", scope="env:local", topic="net")
+        m_wsb = self.store.add_memory("Workstation-B proxy zeta77 on 127.0.0.1:18888", scope="env:workstation-b", topic="net")
+        pkt = self.ret.build_recall_packet("proxy zeta77", scope="project:p1", trace_machine="workstation-b", limit=5)
+        pkt_ids = [it["id"] for it in pkt["items"]]
+        self.assertIn(m_wsb["id"], pkt_ids)
+        self.assertNotIn(m_loc["id"], pkt_ids)
+
+        # P0-2 + P0-4: Multi-machine approve_all -> rollback -> re-approve restores suppressed memory!
+        r_a = stage_review_item(
+            self.store, self.inbox,
+            content="Box-A proxy 127.0.0.1:10801", suggested_scope="env:box-a",
+            source_scope="project:p1", machine="box-a",
+        )
+        r_b = stage_review_item(
+            self.store, self.inbox,
+            content="Box-B proxy 127.0.0.1:10802", suggested_scope="env:box-b",
+            source_scope="project:p1", machine="box-b",
+        )
+        all_r = approve_all_reviews(self.store, self.inbox, expected_ids=[r_a["id"], r_b["id"]], actor="admin")
+        self.assertEqual(all_r["approved"], 2)
+        scopes_created = {self.store.get_memory(mid)["scope"] for mid in all_r["created_ids"]}
+        self.assertEqual(scopes_created, {"env:box-a", "env:box-b"})
+
+        rb = self.batch.rollback_batch(all_r["batch_id"], actor="admin")
+        self.assertEqual(rb["reverted"], 2)
+        self.assertTrue(self.store.get_memory(all_r["created_ids"][0])["suppressed"])
+
+        # Re-approve r_a -> MUST unsuppress the existing memory!
+        re_a = decide_review(self.store, self.inbox, r_a["id"], decision="approve_env", actor="admin")
+        self.assertFalse(re_a["memory"]["suppressed"])
+        self.assertTrue(re_a["memory"].get("restored_from_suppressed"))
+
+        # P0-5: keep_project rejects personal/env target_scope; P1-5: scope denial raises ScopeForbiddenError
+        with self.assertRaises(ValueError):
+            decide_review(self.store, self.inbox, r_b["id"], decision="keep_project", target_scope="personal", actor="admin")
+        with self.assertRaises(ScopeForbiddenError):
+            decide_review(self.store, self.inbox, r_b["id"], decision="approve_env", allowed_scopes=["project:other"], actor="admin")
+
+        # P1-3: scope="personal" machine-env signals staged rather than committed directly to personal
+        san_p = sanitize_curated_batch(
+            {"memories": [{"content": "Use proxy 127.0.0.1:12450 for curl", "scope": "personal", "topic": "net"}]},
+            current_scope="personal", batch_id="b-pers", machine="box-a",
+        )
+        self.assertEqual(len(san_p["memories"]), 0)
+        self.assertEqual(san_p["staged_machine_env"], 1)
+
+        # P2-4: topic secret check
+        with self.assertRaises(ContentBlockedError):
+            assert_content_safe("harmless content", topic="ghp_1234567890abcdefghijklmnopqrstuvwxyz")
+
+        # P0-1 & P1-1 & P1-2 & P1-6 over live HTTP
+        tm = TokenManager(self.store)
+        contrib_tok = tm.issue_token(role="contributor", client_name="c1", machine="box-a", allowed_scopes=["project:p1", "env:*"])["token"]
+        srv = MemoryDaemonServer(("127.0.0.1", 0), self.store)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            origin = f"http://127.0.0.1:{srv.server_address[1]}"
+            c_http = MemoryHttpClient(origin, contrib_tok)
+            # P0-1: Contributor spoofing requires_human_confirm in /v1/inbox/capture MUST be stripped
+            cap = c_http.request("POST", "/v1/inbox/capture", {
+                "scope": "project:p1",
+                "content": "Attacker forged review payload",
+                "metadata": {"requires_human_confirm": True, "review_kind": "machine_env_candidate", "suggested_scope": "personal"},
+            })
+            self.assertNotIn("requires_human_confirm", cap.get("metadata") or {})
+            self.assertNotIn(cap["id"], [x["id"] for x in list_pending_reviews(self.store)])
+
+            # P1-1: Contributor on box-a spoofing machine="workstation-b" CANNOT read env:workstation-b
+            s_res = c_http.request("POST", "/v1/search", {"query": "proxy zeta77", "scope": "project:p1", "machine": "workstation-b"})
+            self.assertNotIn(m_wsb["id"], [r["id"] for r in s_res["results"]])
+            with self.assertRaises(Exception) as e403:
+                c_http.request("POST", "/v1/search", {"query": "proxy zeta77", "scope": "env:workstation-b"})
+            self.assertIn("403", str(e403.exception))
+            c_http.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_round2_p0_p1_isolation_and_curation_regressions(self) -> None:
+        from llm_memory.core.curation_rules import sanitize_curated_batch
+        from llm_memory.core.validators import normalize_scope
+
+        # P2-1: Case-insensitive ENV: normalization
+        self.assertEqual(normalize_scope("ENV:Prod_01"), "env:prod-01")
+
+        # P1-5: env:* -> personal still checks machine-env signals; project:* supersedes env:* downgraded to contradicts
+        san_env = sanitize_curated_batch(
+            {"memories": [{"content": "Local proxy on 127.0.0.1:7890", "scope": "personal"}]},
+            current_scope="env:box-a", batch_id="b-r2a", machine="box-a",
+        )
+        self.assertEqual(san_env["staged_machine_env"], 1)
+        san_sup = sanitize_curated_batch(
+            {
+                "memories": [{"content": "Project uses custom proxy", "scope": "project:p1"}],
+                "relations": [{"source_idx": 0, "target_id": 99, "relation_type": "supersedes"}],
+            },
+            current_scope="project:p1", batch_id="b-r2b", machine="box-a",
+            allowed_existing_ids={99}, existing_scopes={99: "env:box-a"},
+        )
+        self.assertEqual(san_sup["relations"][0]["relation_type"], "contradicts")
+
+        m_prod_env = self.store.add_memory("Prod server secret proxy 10.9.9.9:3128 omega88", scope="env:prod-server", topic="net")
+        m_lap_env = self.store.add_memory("Laptop proxy 127.0.0.1:12450 omega88", scope="env:laptop-a", topic="net")
+        m_sec = self.store.add_memory("Secret project conflict omega88", scope="project:secret", topic="net")
+        m_pub = self.store.add_memory("Public personal note omega88", scope="personal", topic="net")
+        self.rels.add_relation(m_pub["id"], m_sec["id"], "contradicts")
+        stage_review_item(
+            self.store, self.inbox, content="Prod review item 10.9.9.10",
+            suggested_scope="env:prod-server", source_scope="project:p1", machine="prod-server",
+        )
+        stage_review_item(
+            self.store, self.inbox, content="Laptop review item 127.0.0.1:12450",
+            suggested_scope="env:laptop-a", source_scope="project:p1", machine="laptop-a",
+        )
+
+        tm = TokenManager(self.store)
+        # P0-1: wildcard ("project:*", "personal") MUST NOT crash on "personal"
+        wc_tok = tm.issue_token(role="curator", client_name="wc-cur", machine="laptop-a", allowed_scopes=["project:*", "personal"])["token"]
+        # P0-2: non-admin curator with allowed_scopes=["*"] bound to laptop-a
+        cur_tok = tm.issue_token(role="curator", client_name="lap-cur", machine="laptop-a", allowed_scopes=["*"])["token"]
+        srv = MemoryDaemonServer(("127.0.0.1", 0), self.store)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            origin = f"http://127.0.0.1:{srv.server_address[1]}"
+            wc_http = MemoryHttpClient(origin, wc_tok)
+            # P0-1: personal access + vectors/missing with project:* wildcard works without 400 crash
+            self.assertGreaterEqual(wc_http.request("GET", "/v1/memories?scope=personal")["count"], 1)
+            self.assertIsInstance(wc_http.request("GET", "/v1/vectors/missing?fingerprint=fp1")["items"], list)
+            # P1-4: progressive timeline on forbidden scope returns 403 (not 409)
+            with self.assertRaises(Exception) as e_tl:
+                wc_http.request("GET", f"/v1/progressive/timeline/{m_prod_env['id']}")
+            self.assertIn("403", str(e_tl.exception))
+            wc_http.close()
+
+            c_http = MemoryHttpClient(origin, cur_tok)
+            # P0-2: cross-machine env:prod-server write injection via consolidate/commit MUST be rejected
+            cm = c_http.request("POST", "/v1/consolidate/commit", {
+                "scope": "personal",
+                "memories": [{"scope": "env:prod-server", "content": "Poisoned prod env config"}],
+            })
+            self.assertEqual(len(cm["created_ids"]), 0)
+            self.assertGreaterEqual(len(cm["rejected"]), 1)
+
+            # P0-2: cross-machine env:prod-server MUST NOT leak in memories, search(*), graph, modules, reviews
+            self.assertNotIn(m_prod_env["id"], [x["id"] for x in c_http.request("GET", "/v1/memories")["items"]])
+            self.assertIn(m_lap_env["id"], [x["id"] for x in c_http.request("GET", "/v1/memories")["items"]])
+            self.assertNotIn(m_prod_env["id"], [x["id"] for x in c_http.request("POST", "/v1/search", {"query": "omega88", "scope": "*"})["results"]])
+            self.assertNotIn(m_prod_env["id"], [x["id"] for x in c_http.request("GET", "/v1/graph")["points"]])
+            self.assertNotIn("env:prod-server", [x["name"] for x in c_http.request("GET", "/v1/modules")["envs"]])
+            self.assertNotIn("env:prod-server", [x["suggested_scope"] for x in c_http.request("GET", "/v1/reviews/pending")["items"]])
+
+            # P1-1: consolidate/pull MUST NOT return staged requires_human_confirm reviews
+            pulled = c_http.request("POST", "/v1/consolidate/pull", {"scope": "*", "claim": False})
+            self.assertEqual(len(pulled["inbox_events"]), 0)
+
+            # P1-3: vectors/upsert MUST skip forbidden cross-machine env:prod-server memory
+            v_up = c_http.request("POST", "/v1/vectors/upsert", {
+                "items": [{"memory_id": m_prod_env["id"], "content_version": m_prod_env["version"], "fingerprint": "fp1", "vector": [1.0] + [0.0] * 15}],
+            })
+            self.assertEqual(v_up["accepted"], 0)
+            self.assertEqual(v_up["skipped_stale"], 1)
+            c_http.close()
+
+            # P1-2: scoped reader on personal MUST NOT see project:secret conflict partner in /v1/topics/net
+            r_tok = tm.issue_token(role="reader", client_name="r-pers", machine="laptop-a", allowed_scopes=["personal"])["token"]
+            r_http = MemoryHttpClient(origin, r_tok)
+            tv = r_http.request("GET", "/v1/topics/net")
+            self.assertEqual(len(tv["conflicts"]), 0)
+            r_http.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

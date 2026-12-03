@@ -22,12 +22,14 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
     tokens = s.tokens
     retriever = s.retriever
     tok = ctx.token
+    bound_machine = None if tok.role == "admin" else tok.machine
     method, path, qs = ctx.method, ctx.path, ctx.qs
 
     if path == "/v1/status" and method == "GET":
         tokens.authorize(tok, "status")
         from pathlib import Path
         import sys
+        from ..core.reviews import count_pending_reviews
         from .daemon import rss_mb
 
         info = store.meta()
@@ -39,6 +41,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         info["token_machine"] = tok.machine
         info["allowed_scopes"] = list(tok.allowed_scopes)
         info["embedding"] = s.public_embed_config()
+        info["pending_reviews"] = count_pending_reviews(store, allowed_scopes=tok.allowed_scopes, bound_machine=bound_machine)
         if tok.role == "admin":
             info["runtime"] = {
                 "python_exe": sys.executable,
@@ -55,9 +58,10 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             scope=req_scope,
             include_personal=bool(body.get("include_personal", True)),
             allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
             limit=int(body.get("limit", 5)),
             kind=body.get("kind"),
-            machine=body.get("machine"),
+            machine=body.get("machine") if tok.role == "admin" else None,
             source_client=body.get("source_client"),
             expand_relations=bool(body.get("expand_relations", True)),
             skip_small_talk=bool(body.get("skip_small_talk", False)),
@@ -85,6 +89,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             scope=req_scope,
             include_personal=bool(body.get("include_personal", True)),
             allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
             limit=int(body["limit"]) if body.get("limit") is not None else None,
             max_chars=int(body["max_chars"]) if body.get("max_chars") is not None else None,
             include_pinned=bool(body.get("include_pinned", True)),
@@ -112,6 +117,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             scope=req_scope,
             include_personal=bool(body.get("include_personal", True)),
             allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
             limit=int(body.get("limit", 10)),
             kind=body.get("kind"),
             mmr=bool(body.get("mmr", True)),
@@ -129,7 +135,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         if not mid_str.isdigit():
             raise ValueError("memory_id must be an integer")
         win = int((qs.get("window") or ["3"])[0])
-        return 200, {"ok": True, "data": s.progressive.get_timeline(int(mid_str), window=win, allowed_scopes=tok.allowed_scopes)}
+        return 200, {"ok": True, "data": s.progressive.get_timeline(int(mid_str), window=win, allowed_scopes=tok.allowed_scopes, bound_machine=bound_machine)}
 
     if path == "/v1/progressive/details" and method == "POST":
         tokens.authorize(tok, "get")
@@ -143,20 +149,25 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
                 raw_ids,
                 include_revisions=bool(body.get("include_revisions", False)),
                 allowed_scopes=tok.allowed_scopes,
+                bound_machine=bound_machine,
             ),
         }
 
     if path == "/v1/traces" and method == "GET":
-        tokens.authorize(tok, "traces")
+        req_scope = (qs.get("scope") or [None])[0]
+        tokens.authorize(tok, "traces", scope=req_scope if (req_scope and req_scope != "*") else None)
         mem_id_raw = (qs.get("memory_id") or [None])[0]
+        eff_allowed = None if (tok.role == "admin" and "*" in tok.allowed_scopes) else tok.allowed_scopes
         traces = s.traces.list_traces(
             limit=int((qs.get("limit") or ["50"])[0]),
             source_client=(qs.get("client") or [None])[0],
-            scope=(qs.get("scope") or [None])[0],
+            scope=req_scope,
+            allowed_scopes=eff_allowed,
+            bound_machine=bound_machine,
             channel=(qs.get("channel") or [None])[0],
             memory_id=int(mem_id_raw) if (mem_id_raw and mem_id_raw.isdigit()) else None,
         )
-        return 200, {"ok": True, "data": {"traces": traces, "count": len(traces), "stats": s.traces.stats()}}
+        return 200, {"ok": True, "data": {"traces": traces, "count": len(traces), "stats": s.traces.stats(allowed_scopes=eff_allowed, bound_machine=bound_machine)}}
 
     if path.startswith("/v1/traces/") and method == "GET":
         tokens.authorize(tok, "traces")
@@ -164,6 +175,10 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         trace = s.traces.get_trace(tid)
         if trace is None:
             raise NotFoundError(f"Recall trace '{tid}' not found")
+        if tok.role != "admin":
+            tr_sc = str(trace.get("scope") or "")
+            if not tr_sc or tr_sc == "*" or not tok.scope_allowed(tr_sc):
+                tokens.authorize(tok, "traces", scope=tr_sc if (tr_sc and tr_sc != "*") else "personal")
         return 200, {"ok": True, "data": trace}
 
     if path == "/v1/memories" and method == "GET":
@@ -177,6 +192,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         items = store.list_memories(
             scope=None,
             scopes=scopes_arg,
+            bound_machine=bound_machine,
             include_suppressed=((qs.get("include_suppressed") or ["false"])[0].lower() == "true"),
             include_forgotten=((qs.get("include_forgotten") or ["false"])[0].lower() == "true"),
             kind=(qs.get("kind") or [None])[0],
@@ -345,7 +361,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         else:
             tokens.authorize(tok, "topics")
             scopes_arg = None if "*" in tok.allowed_scopes else list(tok.allowed_scopes)
-        return 200, {"ok": True, "data": {"topics": relations.list_topics(scopes=scopes_arg)}}
+        return 200, {"ok": True, "data": {"topics": relations.list_topics(scopes=scopes_arg, bound_machine=bound_machine)}}
 
     if path.startswith("/v1/topics/") and method == "GET":
         topic_name = urllib.parse.unquote(path[len("/v1/topics/") :])
@@ -356,7 +372,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         else:
             tokens.authorize(tok, "topics")
             scopes_arg = None if "*" in tok.allowed_scopes else list(tok.allowed_scopes)
-        return 200, {"ok": True, "data": relations.get_topic_view(topic_name, scopes=scopes_arg)}
+        return 200, {"ok": True, "data": relations.get_topic_view(topic_name, scopes=scopes_arg, bound_machine=bound_machine)}
 
     if path in ("/v1/graph", "/api/visualize/3d") and method in ("GET", "POST"):
         body = ctx.read_json() if method == "POST" else {}
@@ -372,6 +388,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         data = project_graph_3d(
             store, relations,
             scopes=scopes_arg,
+            bound_machine=bound_machine,
             query=str(body.get("query") or (qs.get("query") or [""])[0]),
             limit=int(body.get("limit") or (qs.get("limit") or ["400"])[0]),
             include_suppressed=bool(body.get("include_suppressed", ((qs.get("include_suppressed") or ["false"])[0].lower() == "true"))),
@@ -382,7 +399,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
         tokens.authorize(tok, "modules")
         from ..core.modules import list_memory_modules
 
-        return 200, {"ok": True, "data": list_memory_modules(store, allowed_scopes=tok.allowed_scopes)}
+        return 200, {"ok": True, "data": list_memory_modules(store, allowed_scopes=tok.allowed_scopes, bound_machine=bound_machine)}
 
     if path == "/v1/modules/action" and method == "POST":
         tokens.authorize(tok, "module_manage")

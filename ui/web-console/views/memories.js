@@ -297,10 +297,12 @@ export async function renderMemoriesView(root, { refreshStatus }) {
       el('span', { className: 'muted', text: zh ? `已勾选 ${selectedIds.size} 条` : `${selectedIds.size} selected` }),
       el('button', { className: 'btn btn-sm btn-primary', text: zh ? '🛠 批量纠错 / 迁移 / 替换' : '🛠 Bulk Remediate', onClick: () => openBatchModal(loadList) }),
       el('button', { className: 'btn btn-sm', text: zh ? '↩ 批次历史 / 一键回滚' : '↩ Batch Rollback', onClick: () => openBatchesModal(loadList) }),
-      selectedIds.size
-        ? el('button', { className: 'btn btn-sm', text: zh ? '清空勾选' : 'Clear', onClick: () => { selectedIds.clear(); loadList(); } })
-        : null,
     );
+    if (selectedIds.size) {
+      bulkBar.appendChild(
+        el('button', { className: 'btn btn-sm', text: zh ? '清空勾选' : 'Clear', onClick: () => { selectedIds.clear(); loadList(); } }),
+      );
+    }
   };
 
   const loadList = async () => {

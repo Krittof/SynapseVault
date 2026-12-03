@@ -11,7 +11,8 @@ import math
 from typing import Any, Iterable
 
 from .db import utc_now
-from .store import MemoryStore, NotFoundError, RELATION_TYPES, validate_label
+from .store import MemoryStore, NotFoundError, RELATION_TYPES, normalize_scope, validate_label
+from .validators import scope_matches_patterns
 
 
 class RelationsService:
@@ -156,9 +157,10 @@ class RelationsService:
         *,
         scope: str | None = None,
         scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
     ) -> list[dict[str, Any]]:
         rows = self.store.list_memories(
-            scope=scope, scopes=scopes, include_suppressed=True, include_forgotten=False, limit=10_000
+            scope=scope, scopes=scopes, bound_machine=bound_machine, include_suppressed=True, include_forgotten=False, limit=10_000
         )
         by_topic: dict[str, list[dict[str, Any]]] = {}
         id_to_topic: dict[int, str] = {}
@@ -204,11 +206,12 @@ class RelationsService:
         *,
         scope: str | None = None,
         scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
     ) -> dict[str, Any]:
         clean_topic = validate_label(topic, "topic", allow_empty=True)
         query_topic = "" if clean_topic == "uncategorized" else clean_topic
         items = self.store.list_memories(
-            scope=scope, scopes=scopes, topic=query_topic, include_suppressed=True, include_forgotten=False, limit=2000
+            scope=scope, scopes=scopes, bound_machine=bound_machine, topic=query_topic, include_suppressed=True, include_forgotten=False, limit=2000
         )
         ids = {x["id"] for x in items}
         by_id = {x["id"]: x for x in items}
@@ -236,14 +239,23 @@ class RelationsService:
             else:
                 current.append(enriched)
 
-        conflict_pairs = [
-            {
-                "relation": e,
-                "source": by_id.get(e["source_id"]) or self.store.get_memory(e["source_id"]),
-                "target": by_id.get(e["target_id"]) or self.store.get_memory(e["target_id"]),
-            }
-            for e in conflict_edges
-        ]
+        allowed_pat = list(scopes) if scopes is not None else ([normalize_scope(scope)] if scope is not None else None)
+
+        def _safe_mem(mid: int) -> dict[str, Any] | None:
+            m = by_id.get(mid) or self.store.get_memory(mid)
+            if m is None:
+                return None
+            if (allowed_pat is not None or bound_machine is not None) and not scope_matches_patterns(
+                str(m.get("scope") or "personal"), allowed_pat, bound_machine=bound_machine
+            ):
+                return None
+            return m
+
+        conflict_pairs = []
+        for e in conflict_edges:
+            sm, tm = _safe_mem(e["source_id"]), _safe_mem(e["target_id"])
+            if sm is not None and tm is not None:
+                conflict_pairs.append({"relation": e, "source": sm, "target": tm})
         return {
             "topic": clean_topic or "uncategorized",
             "total": len(items),

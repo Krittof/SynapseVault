@@ -1,0 +1,361 @@
+/**
+ * One-by-One Human Review Modal for Machine-Env Configs (`env:<machine>`) & Staged Promotions.
+ * Supports per-item decision (Approve -> env:<machine>, Keep in project, Promote -> personal,
+ * Discard, Skip) AND One-Click Approve All (bound to expected_ids, per-item canonical machine
+ * routing, inline confirmation without losing unsaved edits, and 1-click atomic batch rollback).
+ */
+import { closeDialog, el, friendlyError, openDialog, showToast, state } from './api.js';
+
+const DISMISSED_KEY = 'llmmem.reviewDismissedSig';
+let autoPromptInFlight = false;
+
+function canonicalEnvScope(machine) {
+  const slug = String(machine || 'local')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 96);
+  return `env:${slug || 'local'}`;
+}
+
+function signalBadge(sig, zh) {
+  const code = (sig && sig.code) || 'machine_env_scope';
+  const match = (sig && sig.match) || '';
+  const labels = zh
+    ? {
+        local_abs_path: '📁 本机路径',
+        private_ip: '🌐 私网 IP',
+        internal_host: '🏢 内网域名',
+        loopback_port: '🔌 本机端口',
+        machine_env_scope: '🖥 机器环境',
+      }
+    : {
+        local_abs_path: '📁 Local Path',
+        private_ip: '🌐 Private IP',
+        internal_host: '🏢 Internal Host',
+        loopback_port: '🔌 Local Port',
+        machine_env_scope: '🖥 Machine Env',
+      };
+  const prefix = labels[code] || `🖥 ${code}`;
+  return el('span', { className: 'pill pill-warn', title: match || prefix, text: match ? `${prefix}: ${match}` : prefix });
+}
+
+export async function openEnvReviewModal({ refreshStatus, onChanged, reviewKind = null, initialItems = null, isAuto = false, focusEventId = null } = {}) {
+  const zh = state.lang === 'zh';
+  let items = Array.isArray(initialItems) ? initialItems.slice() : [];
+  let cursor = 0;
+  let busy = false;
+  let closed = false;
+
+  const fetchItems = async () => {
+    const qs = reviewKind ? `?review_kind=${encodeURIComponent(reviewKind)}&limit=100` : '?limit=100';
+    const res = await state.api.request('GET', `/v1/reviews/pending${qs}`);
+    items = res.items || [];
+    if (cursor >= items.length) cursor = Math.max(0, items.length - 1);
+  };
+
+  if (!Array.isArray(initialItems)) {
+    try {
+      await fetchItems();
+    } catch (e) {
+      showToast(friendlyError(e));
+      return;
+    }
+  }
+
+  if (focusEventId != null) {
+    const idx = items.findIndex((x) => x.id === Number(focusEventId));
+    if (idx >= 0) cursor = idx;
+  }
+
+  if (isAuto) {
+    const dialogVisible = !document.getElementById('dialogModal')?.classList.contains('hidden');
+    const authVisible = !document.getElementById('authModal')?.classList.contains('hidden');
+    if (dialogVisible || authVisible || !items.length) return;
+  }
+
+  const recordDismissed = () => {
+    closed = true;
+    if (items.length) {
+      sessionStorage.setItem(DISMISSED_KEY, items.map((x) => x.id).join(','));
+    } else {
+      sessionStorage.removeItem(DISMISSED_KEY);
+    }
+  };
+
+  const renderStep = () => {
+    if (closed) return;
+    if (!items.length) {
+      sessionStorage.removeItem(DISMISSED_KEY);
+      openDialog(
+        zh ? '🖥 本机环境与升格配置审核' : '🖥 Machine-Env & Promotion Review',
+        [
+          el('div', { className: 'ok-banner', text: zh ? '所有待确认的本机配置与升格建议均已处理完毕。' : 'All pending machine-env & promotion reviews have been resolved.' }),
+          el('div', { className: 'row-end' }, [
+            el('button', { type: 'button', className: 'btn btn-primary', text: zh ? '完成关闭' : 'Done', onClick: () => closeDialog({ silent: true }) }),
+          ]),
+        ],
+      );
+      return;
+    }
+
+    const item = items[cursor];
+    const isEnv = item.review_kind === 'machine_env_candidate';
+    const envTarget = item.suggested_scope && item.suggested_scope.startsWith('env:')
+      ? canonicalEnvScope(item.suggested_scope.slice(4))
+      : canonicalEnvScope(item.machine);
+    const envItems = items.filter((x) => x.review_kind === 'machine_env_candidate');
+    const sameKindItems = items.filter((x) => x.review_kind === item.review_kind);
+    const distinctEnvTargets = [...new Set(sameKindItems.map((x) => (
+      x.suggested_scope && x.suggested_scope.startsWith('env:')
+        ? canonicalEnvScope(x.suggested_scope.slice(4))
+        : canonicalEnvScope(x.machine)
+    )))];
+    const pct = Math.round(((cursor + 1) / items.length) * 100);
+
+    const contentIn = el('textarea', { style: 'min-height:92px;' });
+    contentIn.value = item.content || '';
+    const topicIn = el('input', { type: 'text', value: item.topic || '', placeholder: zh ? '专题标签（如 network / toolchain）' : 'Topic slug (e.g. network)' });
+    const kindSel = el('select', {}, ['episode', 'user_profile', 'transient'].map((k) => {
+      const o = el('option', { value: k, text: k });
+      if (k === (item.kind || 'episode')) o.selected = true;
+      return o;
+    }));
+
+    const runDecision = async (decision) => {
+      if (busy) return;
+      busy = true;
+      try {
+        const body = {
+          decision,
+          content: contentIn.value.trim() || item.content,
+          topic: topicIn.value.trim(),
+          kind: kindSel.value,
+        };
+        if (decision === 'approve_env') body.target_scope = envTarget;
+        const r = await state.api.request('POST', `/v1/reviews/${item.id}/decide`, body);
+        const label = zh
+          ? {
+              approve_env: `已允许写入本机环境 (${r.target_scope})`,
+              keep_project: `已保留在原项目 (${r.target_scope})`,
+              promote_personal: '已升格为纯全局记忆 (personal)',
+              discard: '已忽略该候选条目',
+            }[decision]
+          : `Resolved: ${decision}`;
+        showToast(label);
+        items.splice(cursor, 1);
+        if (cursor >= items.length) cursor = Math.max(0, items.length - 1);
+        if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
+        if (onChanged) await onChanged();
+        renderStep();
+      } catch (e) {
+        showToast(friendlyError(e));
+      } finally {
+        busy = false;
+      }
+    };
+
+    const runApproveAll = async () => {
+      if (busy || !sameKindItems.length) return;
+      busy = true;
+      try {
+        // Never force a single target_scope across multi-machine env items; backend routes each to its own env:<machine>
+        const payload = {
+          review_kind: item.review_kind,
+          expected_ids: sameKindItems.map((x) => x.id),
+        };
+        const r = await state.api.request('POST', '/v1/reviews/approve-all', payload);
+        const errCnt = (r.errors || []).length;
+        const errSuffix = errCnt ? (zh ? `，${errCnt} 条失败` : `, ${errCnt} failed`) : '';
+        showToast(
+          zh
+            ? `已一键允许 ${r.approved} 条${errSuffix}（批次 ${r.batch_id || '-'}，可在「批次历史」随时一键回滚）`
+            : `Approved ${r.approved} items${errSuffix} (batch ${r.batch_id || '-'}, rollback supported)`,
+        );
+        await fetchItems();
+        if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
+        if (onChanged) await onChanged();
+        renderStep();
+      } catch (e) {
+        showToast(friendlyError(e));
+      } finally {
+        busy = false;
+      }
+    };
+
+    const signalsRow = el(
+      'div',
+      { className: 'row', style: 'margin:8px 0;' },
+      (item.detected_signals || []).length
+        ? item.detected_signals.map((s) => signalBadge(s, zh))
+        : [el('span', { className: 'pill pill-ok', text: zh ? '✨ 通用升格候选' : '✨ Promotion Candidate' })],
+    );
+
+    const progressBar = el('div', { className: 'review-progress' }, [
+      el('div', { className: 'row-between', style: 'margin-bottom:5px;' }, [
+        el('strong', { text: zh ? `逐条确认 · 第 ${cursor + 1} / ${items.length} 条` : `Item ${cursor + 1} of ${items.length}` }),
+        el('span', {
+          className: 'muted',
+          text: isEnv
+            ? (zh ? `本机配置候选 (${envItems.length} 条待决)` : `Machine-env candidates (${envItems.length})`)
+            : (zh ? '通用经验升格确认' : 'Staged global promotion'),
+        }),
+      ]),
+      el('div', { className: 'progress-track' }, [el('div', { className: 'progress-fill', style: `width:${pct}%;` })]),
+    ]);
+
+    const routeBanner = el('div', { className: 'hint-box', style: 'margin-bottom:10px;' }, [
+      el('div', { className: 'row-between' }, [
+        el('span', { text: zh ? `来源：${item.source_scope} · 客户端：${item.source_client}@${item.machine}` : `From: ${item.source_scope} · ${item.source_client}@${item.machine}` }),
+        el('span', { className: 'pill pill-ok', text: isEnv ? `→ ${envTarget}` : '→ personal' }),
+      ]),
+      signalsRow,
+      el('div', {
+        className: 'muted',
+        text: isEnv
+          ? (zh
+            ? `检测到本机路径/网络/端口等环境配置。写入「${envTarget}」后本机所有项目共享、换机自动隔离，并可在「模块 & 动态主题」一键卸载。`
+            : `Machine-bound path/network/port detected. Saving to ${envTarget} shares it across local projects while staying isolated on other machines.`)
+          : (zh
+            ? '确认写入后将进入全局 personal（不强制置顶，按相关性与时间自然触发）。'
+            : 'Approving writes this memory to global personal (pinned=false, recalled by relevance).'),
+      }),
+    ]);
+
+    const primaryActions = el('div', { className: 'row', style: 'margin-top:10px;gap:8px;' }, [
+      isEnv
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            text: zh ? `✓ 允许 → 本机环境 (${envTarget})` : `✓ Allow → ${envTarget}`,
+            onClick: () => runDecision('approve_env'),
+          })
+        : el('button', {
+            type: 'button',
+            className: 'btn btn-primary',
+            text: zh ? '✓ 允许升格全局 (personal)' : '✓ Promote → personal',
+            onClick: () => runDecision('promote_personal'),
+          }),
+      item.source_scope && item.source_scope !== 'personal' && !item.source_scope.startsWith('env:')
+        ? el('button', {
+            type: 'button',
+            className: 'btn',
+            text: zh ? `📁 留在原项目 (${item.source_scope})` : `📁 Keep in ${item.source_scope}`,
+            onClick: () => runDecision('keep_project'),
+          })
+        : null,
+      isEnv
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-accent-soft',
+            text: zh ? '🌍 升格纯全局 (personal)' : '🌍 Promote → personal',
+            onClick: () => runDecision('promote_personal'),
+          })
+        : null,
+      el('button', {
+        type: 'button',
+        className: 'btn btn-danger',
+        text: zh ? '🗑 忽略丢弃' : '🗑 Discard',
+        onClick: () => runDecision('discard'),
+      }),
+      items.length > 1
+        ? el('button', {
+            type: 'button',
+            className: 'btn btn-ghost',
+            text: zh ? '⏭ 跳过看下一条' : '⏭ Skip Next',
+            onClick: () => {
+              cursor = (cursor + 1) % items.length;
+              renderStep();
+            },
+          })
+        : null,
+    ]);
+
+    const envTargetSummary = distinctEnvTargets.length > 1
+      ? distinctEnvTargets.join(' / ')
+      : envTarget;
+
+    // Inline toggleable confirmation strip (toggled in place so unsaved textarea edits are NEVER lost!)
+    const confirmStrip = el('div', { className: 'review-confirm-strip hidden' }, [
+      el('div', {
+        text: zh
+          ? `确认将当前队列全部 ${sameKindItems.length} 条一次性写入对应「${isEnv ? envTargetSummary : 'personal'}」？执行后生成审计批次，支持在「记忆库 → 批次历史」一键回滚。`
+          : `Approve all ${sameKindItems.length} items into "${isEnv ? envTargetSummary : 'personal'}"? Recorded in Batch History with 1-click rollback.`,
+      }),
+      el('div', { className: 'row', style: 'margin-top:8px;' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm btn-primary',
+          text: zh ? `确认一键允许 (${sameKindItems.length} 条)` : `Confirm Approve All (${sameKindItems.length})`,
+          onClick: runApproveAll,
+        }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          text: zh ? '取消' : 'Cancel',
+          onClick: () => confirmStrip.classList.add('hidden'),
+        }),
+      ]),
+    ]);
+
+    const footerBar = el('div', { className: 'row-between', style: 'margin-top:14px;padding-top:12px;border-top:1px solid var(--border);' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-accent-soft',
+        text: isEnv
+          ? (zh ? `⚡ 一键全部允许 → 各自本机环境（共 ${sameKindItems.length} 条）` : `⚡ Approve All → Machine Env (${sameKindItems.length})`)
+          : (zh ? `⚡ 一键全部允许 → personal（共 ${sameKindItems.length} 条）` : `⚡ Approve All → personal (${sameKindItems.length})`),
+        onClick: () => confirmStrip.classList.toggle('hidden'),
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm',
+        text: zh ? '稍后再看' : 'Review Later',
+        onClick: () => closeDialog(),
+      }),
+    ]);
+
+    openDialog(
+      zh ? '🖥 本机环境与升格配置 · 逐条确认' : '🖥 Machine-Env & Promotion Review',
+      [
+        progressBar,
+        routeBanner,
+        el('label', { className: 'field' }, [zh ? '记忆内容（可微调后再决定）' : 'Memory Content (editable before saving)', contentIn]),
+        el('div', { className: 'grid-2' }, [
+          el('label', { className: 'field' }, [zh ? '专题 (topic)' : 'Topic', topicIn]),
+          el('label', { className: 'field' }, [zh ? '类型 (kind)' : 'Kind', kindSel]),
+        ]),
+        primaryActions,
+        footerBar,
+        confirmStrip,
+      ],
+      { onClose: recordDismissed },
+    );
+  };
+
+  renderStep();
+}
+
+export async function maybeAutoPromptEnvReview({ refreshStatus, onChanged } = {}) {
+  const s = state.status;
+  if (!s || s.token_role !== 'admin' || autoPromptInFlight) return;
+  const pr = s.pending_reviews || {};
+  if (!pr.total || pr.total <= 0) return;
+  const dialogVisible = !document.getElementById('dialogModal')?.classList.contains('hidden');
+  const authVisible = !document.getElementById('authModal')?.classList.contains('hidden');
+  if (dialogVisible || authVisible) return;
+  autoPromptInFlight = true;
+  try {
+    const res = await state.api.request('GET', '/v1/reviews/pending?limit=100');
+    const items = res.items || [];
+    if (!items.length) return;
+    const sig = items.map((x) => x.id).join(',');
+    if (sessionStorage.getItem(DISMISSED_KEY) === sig) return;
+    await openEnvReviewModal({ refreshStatus, onChanged, initialItems: items, isAuto: true });
+  } catch {
+    // Non-blocking background check
+  } finally {
+    autoPromptInFlight = false;
+  }
+}

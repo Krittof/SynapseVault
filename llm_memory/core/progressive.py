@@ -13,6 +13,7 @@ from typing import Any, Iterable
 from .relations import RelationsService
 from .retrieval import AdaptiveRetriever
 from .store import MemoryStore, NotFoundError
+from .validators import ScopeForbiddenError, scope_matches_patterns as _scope_permitted
 
 INDEX_TITLE_CHARS = 72
 
@@ -22,18 +23,6 @@ def _compact_title(content: str, max_chars: int = INDEX_TITLE_CHARS) -> str:
     if len(flat) <= max_chars:
         return flat
     return flat[: max_chars - 1].rstrip() + "…"
-
-
-def _scope_permitted(scope: str, allowed_scopes: Iterable[str] | None) -> bool:
-    if allowed_scopes is None:
-        return True
-    pats = list(allowed_scopes)
-    if "*" in pats:
-        return True
-    for p in pats:
-        if p == scope or (p.endswith(":*") and scope.startswith(p[:-1])):
-            return True
-    return False
 
 
 class ProgressiveDisclosureService:
@@ -56,6 +45,7 @@ class ProgressiveDisclosureService:
         scope: str | None = "personal",
         include_personal: bool = True,
         allowed_scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
         limit: int = 10,
         kind: str | None = None,
         mmr: bool = True,
@@ -71,6 +61,7 @@ class ProgressiveDisclosureService:
             scope=scope,
             include_personal=include_personal,
             allowed_scopes=allowed_scopes,
+            bound_machine=bound_machine,
             limit=max(1, min(int(limit), 25)),
             kind=kind,
             mmr=mmr,
@@ -119,13 +110,14 @@ class ProgressiveDisclosureService:
         *,
         window: int = 3,
         allowed_scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
     ) -> dict[str, Any]:
         """Layer 2: Return chronological siblings in the same scope + 1-hop typed relations."""
         anchor = self.store.get_memory(int(memory_id))
         if anchor is None or anchor["status"] != "active" or anchor["suppressed"]:
             raise NotFoundError(f"Active memory #{memory_id} not found")
-        if not _scope_permitted(anchor["scope"], allowed_scopes):
-            raise PermissionError(f"Scope '{anchor['scope']}' is not permitted")
+        if not _scope_permitted(anchor["scope"], allowed_scopes, bound_machine=bound_machine):
+            raise ScopeForbiddenError(f"Scope '{anchor['scope']}' is not permitted")
 
         win = max(1, min(int(window), 10))
         same_scope = self.store.list_memories(scope=anchor["scope"], limit=500)
@@ -168,6 +160,7 @@ class ProgressiveDisclosureService:
         *,
         include_revisions: bool = False,
         allowed_scopes: Iterable[str] | None = None,
+        bound_machine: str | None = None,
     ) -> dict[str, Any]:
         """Layer 3: Fetch full payloads ONLY for explicitly selected memory IDs."""
         ids: list[int] = []
@@ -182,7 +175,7 @@ class ProgressiveDisclosureService:
         missing_or_denied: list[int] = []
         for mid in ids:
             mem = self.store.get_memory(mid)
-            if mem is None or mem["status"] == "forgotten" or not _scope_permitted(mem["scope"], allowed_scopes):
+            if mem is None or mem["status"] == "forgotten" or not _scope_permitted(mem["scope"], allowed_scopes, bound_machine=bound_machine):
                 missing_or_denied.append(mid)
                 continue
             entry = dict(mem)

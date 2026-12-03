@@ -48,6 +48,7 @@ from .rerank import (
     select_guaranteed_slots,
 )
 from .store import MemoryStore, encode_vector, normalize_scope
+from .validators import env_scope_for_machine, scope_matches_patterns
 
 BM25_K1 = 1.2
 BM25_B = 0.75
@@ -82,7 +83,8 @@ def _is_time_valid(row: dict[str, Any], now_epoch: float) -> bool:
 
 
 def resolve_search_scopes(
-    scope: str | None, *, include_personal: bool = True, allowed_scopes: Iterable[str] | None = None
+    scope: str | None, *, include_personal: bool = True, allowed_scopes: Iterable[str] | None = None,
+    current_machine: str | None = None,
 ) -> tuple[list[str] | None, str | None]:
     if scope == "*":
         if allowed_scopes is None or "*" in set(allowed_scopes):
@@ -96,13 +98,14 @@ def resolve_search_scopes(
         project_boost_scope = primary
         if include_personal and "personal" not in wanted:
             wanted.append("personal")
+    if include_personal and (primary == "personal" or primary.startswith("project:")):
+        env_sc = env_scope_for_machine(current_machine or "local")
+        if env_sc not in wanted:
+            wanted.append(env_sc)
     if allowed_scopes is not None:
         pats = list(allowed_scopes)
         if "*" not in pats:
-            wanted = [
-                s for s in wanted
-                if any((p == "*" or (p.endswith(":*") and s.startswith(p[:-1])) or normalize_scope(p) == s) for p in pats)
-            ]
+            wanted = [s for s in wanted if scope_matches_patterns(s, pats)]
     return wanted, project_boost_scope
 
 
@@ -282,7 +285,7 @@ class AdaptiveRetriever:
 
     def search(
         self, query: str, *, scope: str | None = "personal", include_personal: bool = True,
-        allowed_scopes: Iterable[str] | None = None, limit: int = 5, kind: str | None = None,
+        allowed_scopes: Iterable[str] | None = None, bound_machine: str | None = None, limit: int = 5, kind: str | None = None,
         machine: str | None = None, source_client: str | None = None, expand_relations: bool = True,
         min_cosine: float = MIN_COSINE_DEFAULT, skip_small_talk: bool = False,
         respect_pause: bool = False, deadline_ms: float | None = None,
@@ -305,7 +308,7 @@ class AdaptiveRetriever:
         if skip_small_talk and is_small_talk(query):
             return {"tier": "skipped", "degraded": False, "reason": "small_talk", "mmr_applied": False, "trace_id": None, "global_revision": rev, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "results": []}
 
-        target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes)
+        target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes, current_machine=machine or trace_machine or "local")
         if target_scopes is not None and not target_scopes:
             return {"tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "adaptive_dropped": 0, "superseded_filtered": 0, "trace_id": None, "global_revision": rev, "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "results": []}
 
@@ -323,7 +326,7 @@ class AdaptiveRetriever:
         eval_epoch = float(as_of) if as_of is not None else time.time()
         rows = [
             r for r in self.store.list_memories(
-                scope=None, scopes=target_scopes,
+                scope=None, scopes=target_scopes, bound_machine=bound_machine,
                 include_suppressed=False, include_forgotten=False,
                 kind=kind, machine=machine, source_client=source_client,
             )
@@ -455,7 +458,7 @@ class AdaptiveRetriever:
 
     def build_recall_packet(
         self, query: str, *, scope: str | None = "personal", include_personal: bool = True,
-        allowed_scopes: Iterable[str] | None = None, limit: int | None = None,
+        allowed_scopes: Iterable[str] | None = None, bound_machine: str | None = None, limit: int | None = None,
         max_chars: int | None = None, include_pinned: bool = True,
         max_guaranteed: int | None = None, mmr: bool | None = None, mmr_lambda: float | None = None,
         adaptive: bool | None = None, min_score: float | None = None, min_ratio_to_top: float | None = None,
@@ -466,7 +469,7 @@ class AdaptiveRetriever:
         t0 = time.perf_counter()
         if self.store.is_paused():
             return {"paused": True, "global_revision": self.store.global_revision(), "trace_id": None, "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
-        target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes)
+        target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes, current_machine=trace_machine or "local")
         if target_scopes is not None and not target_scopes:
             return {"paused": False, "tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "adaptive_dropped": 0, "trace_id": None, "global_revision": self.store.global_revision(), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
         gov, persona_state = load_governance(self.store), load_persona(self.store)
@@ -489,7 +492,7 @@ class AdaptiveRetriever:
         eligible_by_id: dict[int, dict[str, Any]] = {}
         if include_pinned:
             eligible_rows = [
-                r for r in self.store.list_memories(scope=None, scopes=target_scopes, limit=500)
+                r for r in self.store.list_memories(scope=None, scopes=target_scopes, bound_machine=bound_machine, limit=500)
                 if is_record_included(gov, source_client=r.get("source_client"), machine=r.get("machine"), scope=r.get("scope"), topic=r.get("topic"))
                 and is_content_eligible_for_persona(r["content"], persona_state)
                 and _is_time_valid(r, eval_epoch)
@@ -506,10 +509,11 @@ class AdaptiveRetriever:
             )
 
         search_res = self.search(
-            query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes,
+            query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes, bound_machine=bound_machine,
             limit=eff_limit, skip_small_talk=True, mmr=eff_mmr, mmr_lambda=eff_lambda,
             adaptive=eff_adaptive, min_score=eff_min_s, min_ratio_to_top=eff_min_r,
             as_of=as_of, include_superseded=include_superseded, record_trace=False,
+            trace_machine=trace_machine,
         )
 
         lines, kept, kept_guaranteed = assemble_recall_packet_entries(
