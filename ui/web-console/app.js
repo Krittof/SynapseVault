@@ -26,8 +26,23 @@ document.addEventListener('click', () => {
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') closeGuideAndDialog();
+  if (ev.key === 'Escape') {
+    closeGuideAndDialog();
+    closeAuthModalIfConnected();
+  }
 });
+
+function closeAuthModalIfConnected() {
+  if (!state.status) return;
+  document.getElementById('authModal')?.classList.add('hidden');
+  document.getElementById('authErr')?.classList.add('hidden');
+}
+
+function syncAuthDismissControls() {
+  const canDismiss = Boolean(state.status);
+  document.getElementById('authCloseBtn')?.classList.toggle('hidden', !canDismiss);
+  document.getElementById('authCancelBtn')?.classList.toggle('hidden', !canDismiss);
+}
 
 function navigateTo(tabId) {
   state.activeTab = tabId;
@@ -87,6 +102,9 @@ function renderChrome() {
   document.getElementById('authCmdLabel').textContent = t('common.authCmdLabel');
   document.getElementById('authCopyCmdBtn').textContent = t('common.copy');
   document.getElementById('authConnectBtn').textContent = t('common.connect');
+  const cancelBtn = document.getElementById('authCancelBtn');
+  if (cancelBtn) cancelBtn.textContent = t('common.cancel');
+  syncAuthDismissControls();
 
   const nav = document.getElementById('navTabs');
   nav.innerHTML = '';
@@ -210,7 +228,14 @@ async function boot() {
 
   document.getElementById('tokenBtn').addEventListener('click', () => {
     document.getElementById('authErr').classList.add('hidden');
+    document.getElementById('authTokenInput').value = '';
+    syncAuthDismissControls();
     document.getElementById('authModal').classList.remove('hidden');
+  });
+  document.getElementById('authCloseBtn').addEventListener('click', closeAuthModalIfConnected);
+  document.getElementById('authCancelBtn').addEventListener('click', closeAuthModalIfConnected);
+  document.getElementById('authModal').addEventListener('click', (ev) => {
+    if (ev.target === ev.currentTarget) closeAuthModalIfConnected();
   });
 
   document.getElementById('dialogModal').addEventListener('click', (ev) => {
@@ -237,12 +262,21 @@ async function boot() {
       errEl.classList.remove('hidden');
       return;
     }
+    const prevTok = state.api.token;
+    const prevStatus = state.status;
     state.api.setToken(val);
-    sessionStorage.setItem('llmmem.token', val);
     const ok = await refreshStatus();
     if (ok) {
+      sessionStorage.setItem('llmmem.token', val);
+      syncAuthDismissControls();
       renderActiveView();
     } else {
+      if (prevStatus && prevTok) {
+        state.api.setToken(prevTok);
+        state.status = prevStatus;
+        renderStatusBar();
+      }
+      syncAuthDismissControls();
       errEl.textContent = t('common.authFailed');
       errEl.classList.remove('hidden');
     }
