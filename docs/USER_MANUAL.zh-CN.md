@@ -1,0 +1,206 @@
+# SynapseVault 完整操作手册（v1.1.1）
+
+[English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
+
+本手册涵盖 **SynapseVault（突触记忆库）v1.1.1** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、16 个 MCP 工具、自定义注入预算、召回审计排错与加密备份恢复流程。
+
+---
+
+## 1. 管理面板 UI 位置与打开方式
+
+SynapseVault 提供 **两套本地管理界面**，全部仅连接本机 `127.0.0.1` 回环地址，无外部 CDN、无云端遥测：
+
+### 1.1 内置网页管理面板（Web Console UI — 推荐主力）
+- **源码位置**：仓库目录 `ui/web-console/`（入口 `index.html` + `app.js` + `views/*.js` 7 个原生 ES 模块，**零构建、无需安装 Node.js**）。
+- **托管机制**：由 Python 守护进程自动托管静态资源，**不需要单独启动前端服务**。
+- **打开步骤**：
+  1. 启动本地守护进程（若已注册开机自启则跳过）：
+     ```bash
+     python -m llm_memory.clients.cli daemon --port 8775
+     ```
+  2. 在另一终端获取本机管理员令牌（`lm2_...`）：
+     ```bash
+     python -m llm_memory.clients.cli token bootstrap
+     ```
+  3. 浏览器打开 **`http://127.0.0.1:8775/`**（若自定义了 `--port`，替换端口号），粘贴 `lm2_...` 令牌并点 **「连接守护进程」**。
+  4. 右上角支持一键切换 **中文 / English** 与随时打开 **「? 新手引导」**。
+
+#### Web 管理面板 7 大标签页速览
+
+| 标签页 | 模块路径 | 核心操作 |
+| :--- | :--- | :--- |
+| **⚡ Agent 挂载** | `ui/web-console/views/agents.js` | 一键生成 Cursor / Claude / Codex / Antigravity / `dsh` / 自定义 Agent 配置；切换方式 A/B/A+B；绿色开关秒级启停某客户端；只读扫描并选择性导入历史会话 |
+| **🧠 记忆库** | `ui/web-console/views/memories.js` | 中英混合秒搜、按作用域/类型筛选、查看详情与修订历史、CAS 乐观锁编辑、软抑制/恢复、永久遗忘（写入防复活墓碑） |
+| **🗂 动态主题** | `ui/web-console/views/topics.js` | 按主题标签聚合浏览知识分布 |
+| **📥 收件箱与整理** | `ui/web-console/views/inbox.js` | 审核各 Agent 捕获或导入的原始草稿，手动提炼转正或跳过 |
+| **🕸 2D 关系图谱** | `ui/web-console/views/graph2d.js` | 交互式浏览记忆节点与 1-hop 类型关系边（`depends_on` / `related` / `supersedes` / `contradicts` / `elaborates`） |
+| **🔐 权限与治理** | `ui/web-console/views/governance.js` | 签发/吊销 4 级 RBAC `scoped_tokens`；按机器/客户端来源屏蔽或放行；编辑与发布全局 Persona 核心与敏感词黑名单；复制 MCP 配置模板 |
+| **⚙ 三档检索 & 设置** | `ui/web-console/views/settings.js` | **自定义记忆注入预算**（`lean`/`balanced`/`deep`/分客户端覆盖 + 实时 Token 预估）；切换 Tier 0 / Tier 1A / Tier 1B 向量配置与补齐；开启全自动只读监听与 LLM 自动整理；创建/校验加密热备份；可选 Persona 观察器开关 |
+
+### 1.2 独立 3D 语义星图桌面客户端（可选）
+- **源码位置**：仓库目录 `ui/desktop-3d/`（完全解耦的 Electron 可视化客户端，关闭窗口绝不影响后台守护进程或 MCP 连接）。
+- **打开方式**（需本机已安装 Node.js）：
+  ```bash
+  cd ui/desktop-3d
+  npm install
+  npm start
+  ```
+  启动后填写本地守护进程地址 `http://127.0.0.1:8775` 与令牌即可查看 3D 语义星图。
+
+---
+
+## 2. 本地数据目录与文件位置
+
+默认数据目录自动遵循各操作系统标准规范（可通过全局参数 `--data-dir <路径>` 或 `--db <sqlite路径>` 覆盖，放在子命令前后均可）：
+
+| 操作系统 | 默认数据目录 |
+| :--- | :--- |
+| **Windows** | `%LOCALAPPDATA%\llm-memory-local\` |
+| **macOS** | `~/Library/Application Support/llm-memory-local/` |
+| **Linux** | `${XDG_DATA_HOME:-~/.local/share}/llm-memory-local/` |
+
+目录内核心文件：
+- `memory_v2.sqlite3`（+ `-wal` / `-shm`）：单文件 SQLite 记忆库（Schema v3，包含记忆、修订链、墓碑、关系、收件箱、令牌哈希、召回审计表、可选向量缓存）。
+- `admin_token.dpapi`（Windows DPAPI 加密）或 `admin_token.txt`（POSIX `0600` 权限）：本机引导管理员令牌。
+- `embed_config.dpapi` / `.json`、`automation_config.dpapi` / `.json`：加密保存的可选向量与自动整理配置（API Key 永不明文回显）。
+- `connection.json` 与 `daemon.lock`：当前运行端口信息与单实例防重锁。
+
+---
+
+## 3. 全量 CLI 命令速查
+
+所有命令均可通过 `python -m llm_memory.clients.cli <子命令>` 执行（若执行过 `pip install --no-deps -e .`，也可直接运行 `synapsevault <子命令>`）：
+
+### 3.1 服务与接入
+```bash
+# 启动回环 HTTP 守护进程（自带 Web 管理面板）
+python -m llm_memory.clients.cli daemon --port 8775
+
+# 启动 16 工具标准 MCP stdio 服务（通常由 IDE 自动拉起）
+python -m llm_memory.clients.cli mcp --origin http://127.0.0.1:8775 --token-file <令牌文件>
+
+# 查看库统计、global_revision、向量覆盖率与表计数
+python -m llm_memory.clients.cli status
+
+# Prompt Hook 自动注入（Claude UserPromptSubmit / Cursor beforeSubmitPrompt）
+# 省略 --limit 时自动继承服务端实时 recall_budget
+python -m llm_memory.clients.cli hook-inject --origin http://127.0.0.1:8775 --format text --prompt "你的问题" --cwd "/path/to/repo"
+```
+
+### 3.2 4 级 RBAC 令牌管理
+```bash
+# 获取或初始化本机管理员令牌（用于登录 WebUI）
+python -m llm_memory.clients.cli token bootstrap
+
+# 为指定客户端签发最小权限令牌（role: admin | curator | contributor | reader）
+python -m llm_memory.clients.cli token issue --role contributor --client cursor --machine local --scopes "*"
+
+# 列出全部令牌（仅显示元数据与状态，不回显明文）
+python -m llm_memory.clients.cli token list
+
+# 即时吊销指定令牌
+python -m llm_memory.clients.cli token revoke tok_xxxxxxxxxxxx
+```
+
+### 3.3 检索、捕获、红线置顶与自定义注入预算（v1.1.1）
+```bash
+# 本地检索（默认开启 MMR；支持 --no-mmr / --mmr-lambda / --as-of 双时态回溯）
+python -m llm_memory.clients.cli search "Redis pool" --scope project:shop --limit 5
+
+# 快速投递原始笔记到 Staging Inbox（<5ms，过安全拦截）
+python -m llm_memory.clients.cli capture "结算服务统一采用 Decimal 四舍五入" --scope project:shop --client cli
+
+# 置顶 / 取消置顶项目或全局红线保障位（Pinned 槽位永不被挤出，且豁免衰减）
+python -m llm_memory.clients.cli pin 12 --importance 2.0
+python -m llm_memory.clients.cli pin 12 --unpin
+
+# 查看 / 修改自定义记忆注入预算（即时生效，无需重启客户端）
+python -m llm_memory.clients.cli budget show
+python -m llm_memory.clients.cli budget set --preset lean          # 省流档：3条 / 900字
+python -m llm_memory.clients.cli budget set --preset balanced      # 均衡档：4条 / 1400字
+python -m llm_memory.clients.cli budget set --preset deep          # 深度档：8条 / 3200字
+python -m llm_memory.clients.cli budget set --client cursor --preset lean
+python -m llm_memory.clients.cli budget set --client claude-code --limit 10 --guaranteed 2 --max-chars 4000
+python -m llm_memory.clients.cli budget set --client cursor --clear-client
+```
+
+### 3.4 召回审计与只读 Markdown 镜像导出
+```bash
+# 查看最近 20 条持久化召回审计记录（支持按客户端/作用域/记忆 ID 反查）
+python -m llm_memory.clients.cli traces --limit 20
+python -m llm_memory.clients.cli traces --client cursor --memory-id 12
+
+# 单向确定性导出只读 Markdown 目录树 + INDEX.md（Obsidian / Git diff 友好）
+python -m llm_memory.clients.cli export-md --out ./memory-mirror
+python -m llm_memory.clients.cli export-md --out ./memory-mirror --scope project:shop
+```
+
+### 3.5 可选向量补齐、加密热备份与迁移
+```bash
+# Tier 1A：调用 OpenAI 兼容 API 批量补齐缺失向量
+python -m llm_memory.clients.cli backfill --embed-url https://api.example.com/v1/embeddings --embed-model text-embedding-3-small
+
+# Tier 1B：按需拉起本机 llama-server 补齐 GGUF 向量（跑完立刻退出，空闲 0 显存）
+python -m llm_memory.clients.cli backfill --llama-server /path/to/llama-server --model /path/to/embed.gguf
+
+# 加密热备份（支持 Windows DPAPI 或跨平台口令加密，通过环境变量传口令）
+python -m llm_memory.clients.cli backup create --out ./backups/vault.llmmem.bak --mode passphrase
+python -m llm_memory.clients.cli backup verify ./backups/vault.llmmem.bak
+python -m llm_memory.clients.cli backup restore ./backups/vault.llmmem.bak --target ./restored.sqlite3
+
+# 从旧版 v1 SQLite 无损只读迁移
+python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
+```
+
+---
+
+## 4. 16 个标准 MCP 工具速查
+
+| 分类 | 工具名 | 用途 | 最低角色要求 |
+| :--- | :--- | :--- | :--- |
+| **3 层渐进披露（推荐省流）** | `memory_index` | **第 1 层**：返回每条约 15–20 tokens 的极简目录（ID、版本、标题、得分） | `reader` |
+| | `memory_timeline` | **第 2 层**：查看某条记忆的同作用域时序邻域与 1-hop 关系边 | `reader` |
+| | `memory_get` | **第 3 层**：按选定 ID 批量拉取完整正文、关系与可选修订历史 | `reader` |
+| **检索与状态** | `memory_search` | 完整检索（支持 `mmr`、`mmr_lambda`、双时态 `as_of`） | `reader` |
+| | `memory_status` | 查看库统计、版本、暂停状态、向量覆盖与内存占用 | `reader` |
+| | `memory_traces` | 按客户端、作用域或 `memory_id` 查询持久化召回审计日志 | `reader` |
+| **写入与整理** | `memory_capture` | 将原始对话/决策快速投递至 Staging Inbox（默认写入入口） | `contributor` |
+| | `memory_consolidate_pull` | 拉取脱敏后的收件箱整理任务包（带 `claim_token`） | `curator` |
+| | `memory_consolidate_commit` | 原子提交提炼后的正式记忆、关系边与已处理收件箱 ID | `curator` |
+| | `memory_relate` | 在两条活跃记忆之间创建 1-hop 类型关系边 | `curator` |
+| **管理员治理** | `memory_add` | 直接写入正式记忆（走密钥与屏蔽词安全拦截） | `admin` |
+| | `memory_correct` | 带 CAS 乐观锁版本号修订记忆并写入 `memory_revisions` | `admin` |
+| | `memory_suppress` | 软抑制（`suppress`）或恢复（`restore`）单条记忆 | `admin` |
+| | `memory_forget` | 永久遗忘并写入防复活墓碑（`curator` 调此工具返回 403） | `admin` |
+| **向量同步** | `memory_vectors_missing` | 列出某逻辑指纹下缺失向量的活跃记忆 | `curator` |
+| | `memory_vectors_upsert` | 批量写入 L2 归一化 float32 向量至 `embedding_cache` | `curator` |
+
+---
+
+## 5. 日常治理与“答错反查”标准操作流程（SOP）
+
+当某次对话中 AI 引用了过时或错误的记忆时，按以下 3 步闭环处理：
+
+1. **精准定位**：查看注入上下文里的 `trace_id` 或 `[#id vN]`，或运行：
+   ```bash
+   python -m llm_memory.clients.cli traces --client cursor --limit 10
+   ```
+   确认具体是哪一条 `#id`、哪一个版本、走哪个通道排进了 Top-K。
+2. **分情况处置**（在 WebUI **「🧠 记忆库」** 或 CLI/MCP 操作）：
+   - **事实更新了**：走 **编辑修订（`correct`）**，保留版本链，旧内容不再召回；
+   - **暂时不想生效**：点 **软抑制（`suppress`）**，随时可恢复；
+   - **彻底错误/绝不能再出现**：点 **永久遗忘（`forget`）**，写入防复活墓碑，后续只读扫描也不会复活。
+3. **防止再漏关键规则**：若某条项目底线规则没召回，直接对其执行 `pin` 置顶，并确保该客户端的注入预算中 `max_guaranteed >= 1`。
+
+---
+
+## 6. 运维与故障排查速查
+
+| 现象 | 排查与解决方法 |
+| :--- | :--- |
+| 浏览器访问 `http://127.0.0.1:8775/` 失败 | 1. 运行 `curl http://127.0.0.1:8775/v1/health` 确认守护进程存活；<br>2. 检查系统代理是否把 `127.0.0.1` / `localhost` 加入绕过列表；<br>3. 检查是否因端口冲突改用了其他 `--port`。 |
+| 守护进程提示 `daemon.lock` 已被占用 | 说明后台已有实例运行，先访问 `/v1/health` 确认；无需重复启动。 |
+| 客户端报 `401 Unauthorized` | Token 填错或已被吊销；在 WebUI「🔐 权限与治理」或 CLI `token issue` 重新签发。 |
+| 客户端报 `403 client_unmounted` | 在 WebUI「⚡ Agent 挂载」中该客户端的开关被关掉了，重新拨开绿色开关秒恢复。 |
+| 想临时暂停全部记忆注入与写入 | 在 WebUI 顶部点全局暂停，或调用 `POST /v1/pause {"paused": true}`；恢复时设为 `false`。 |
+| 想把全部记忆迁移到新电脑 | 使用 `backup create --mode passphrase` 生成加密热备份，在新电脑执行 `backup restore` 即可完整还原记忆、版本链、关系、墓碑与审计记录。 |

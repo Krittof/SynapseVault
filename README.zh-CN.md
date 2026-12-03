@@ -1,6 +1,6 @@
 # SynapseVault（突触记忆库）
 
-[English](README.md) | **简体中文** | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [Beginner Guide (EN)](docs/BEGINNER_GUIDE.md)
+[English](README.md) | **简体中文** | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
 
 **SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
@@ -148,7 +148,7 @@ flowchart TD
 
 ## 3 步快速开始
 
-> 第一次接触 MCP 或本地记忆库？强烈推荐直接看 **[新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md)**。
+> 第一次接触 MCP 或本地记忆库？强烈推荐先看 **[新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md)**；日常运维、管理面板 7 个页面、完整 CLI/MCP 手册与排障速查请看 **[完整操作手册](docs/USER_MANUAL.zh-CN.md)**。
 
 ```bash
 # 第 1 步：克隆并启动本地守护进程（需要 Python 3.11+，无需 pip install）
@@ -161,6 +161,8 @@ python -m llm_memory.clients.cli token bootstrap
 ```
 
 **第 3 步**：浏览器打开 **`http://127.0.0.1:8775/`** 粘贴 `lm2_...` 令牌登录，在 **「Agent 挂载」** 选好接入模式（方式 A / 方式 B / A+B）后点 **「一键接入」** 复制配置即可。
+
+> **管理面板 UI 在哪里？** 内置 Web 管理台源码位于 [`ui/web-console/`](ui/web-console/)，只要启动守护进程就会自动托管在 **`http://127.0.0.1:8775/`**（零构建、无需 Node.js，不要直接双击 `index.html` 打开）；另有可选独立 3D 记忆星图桌面端位于 [`ui/desktop-3d/`](ui/desktop-3d/)（`cd ui/desktop-3d && npm install && npm start`）。详见 [完整操作手册 §1](docs/USER_MANUAL.zh-CN.md#1-管理面板-ui-位置与打开方式)。
 
 ---
 

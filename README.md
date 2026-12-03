@@ -1,6 +1,6 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [新手保姆级引导](docs/BEGINNER_GUIDE.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
@@ -154,7 +154,7 @@ Tested on compound queries containing 3× near-duplicate paraphrases + distinct 
 
 ## Quick Start (3 Steps)
 
-> First time setting up MCP or local AI memory? Follow the step-by-step **[Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md)** ([中文版](docs/BEGINNER_GUIDE.zh-CN.md)).
+> First time setting up MCP or local AI memory? Follow the step-by-step **[Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md)** ([中文版](docs/BEGINNER_GUIDE.zh-CN.md)). For daily operations, all 7 WebUI tabs, CLI flags, and 16 MCP tools, see the **[Full User Manual](docs/USER_MANUAL.md)** ([完整操作手册](docs/USER_MANUAL.zh-CN.md)).
 
 ```bash
 # 1. Clone and start loopback daemon (Python 3.11+, zero pip install required)
@@ -167,6 +167,8 @@ python -m llm_memory.clients.cli token bootstrap
 ```
 
 3. Open **`http://127.0.0.1:8775/`**, paste the `lm2_...` token, open **Agent Mounts**, choose **Mode A / Mode B / Mode A+B**, click **Connect**, and paste the auto-filled snippet into your Agent.
+
+> **Where is the Management UI?** The built-in Web Console lives in [`ui/web-console/`](ui/web-console/) and is served automatically at **`http://127.0.0.1:8775/`** whenever the daemon runs (zero build, no Node.js required; do not double-click `index.html` directly). An optional standalone 3D Star Map viewer lives in [`ui/desktop-3d/`](ui/desktop-3d/) (`cd ui/desktop-3d && npm install && npm start`). See [USER_MANUAL.md](docs/USER_MANUAL.md#1-management-ui-locations--how-to-open-them).
 
 ---
 
