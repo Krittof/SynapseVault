@@ -293,10 +293,33 @@ export async function renderAgentsView(root, { refreshStatus }) {
         };
 
         let curWrittenState = isWrittenOnDisk;
+        const disconnectAgent = async () => {
+          if (isVerifiedLive && !confirm(zh ? `确定断开 ${ag.label} 并撤销其全部活跃密钥？断开后将恢复为「未接入」状态。` : `Disconnect ${ag.label} and revoke all active tokens?`)) {
+            return;
+          }
+          try {
+            for (const tk of activeToks) {
+              await state.api.request('POST', `/v1/tokens/${encodeURIComponent(tk.token_id)}/revoke`, {});
+            }
+            delete state.issuedTokensByAgent[ag.id];
+            ui.token = '';
+            ui.tokenMeta = null;
+            ui.showSettings = false;
+            ui.showConfig = false;
+            const diskHint = curWrittenState
+              ? (zh ? '（本地配置文件中的受管段如需清除，可点「权限设置 ▾ → 查看配置模板 → 一键卸载移除」）' : ' (Use Auto-Write -> Uninstall to also remove from local config file)')
+              : '';
+            showToast(`${zh ? `已取消 ${ag.label} 接入并撤销密钥` : `Disconnected ${ag.label} & revoked tokens`}${diskHint}`);
+            await refreshStatus();
+            await loadAgents();
+          } catch (e) { showToast(friendlyError(e)); }
+        };
+
         const { settingsAcc, configAcc } = buildAgentSettingsAndConfig({
           ag, ui, workspaces, extraWorkspaces, zh, lang: state.lang,
-          statusRuntime: state.status?.runtime, installInfo,
+          statusRuntime: state.status?.runtime, installInfo, hasCredential,
           onConnectOrUpdate: connectOrUpdate,
+          onDisconnect: disconnectAgent,
           onInstallChanged: (installedNow, p) => {
             if (hasCredential && isMounted && !isVerifiedLive && installedNow !== curWrittenState) {
               curWrittenState = installedNow;
@@ -351,6 +374,17 @@ export async function renderAgentsView(root, { refreshStatus }) {
             ]),
             settingsToggleBtn,
           );
+          if (!isVerifiedLive) {
+            rightControls.appendChild(
+              el('button', {
+                type: 'button',
+                className: 'btn btn-sm btn-ghost',
+                text: zh ? '取消接入' : 'Cancel',
+                title: zh ? '撤销刚签发的密钥，恢复为「未接入」状态' : 'Revoke issued token and return to Not Connected',
+                onClick: disconnectAgent,
+              }),
+            );
+          }
         }
         syncLiveBadges(isWrittenOnDisk, installInfo && installInfo.target_path);
 

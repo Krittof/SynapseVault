@@ -18,7 +18,7 @@ function wsDisplayLabel(ws, zh) {
   return zh ? `工作区：${ws.workspace_name}${sess}（${ws.memories_active} 条）` : `Workspace: ${ws.workspace_name}${sess} (${ws.memories_active})`;
 }
 
-export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, installInfo, onConnectOrUpdate, onInstallChanged }) {
+export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, installInfo, hasCredential, onConnectOrUpdate, onDisconnect, onInstallChanged }) {
   // --- Config Accordion (built first so mode selectors & toggle button can control it smoothly) ---
   const cfgModeSel = el('select', {}, getAgentModes(ag.id, lang).map((m) => {
     const o = el('option', { value: m.value, text: m.label });
@@ -321,6 +321,9 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
           }),
           el('button', { type: 'button', className: 'btn btn-sm btn-primary', text: zh ? '保存并生成接入配置' : 'Apply & Generate Config', onClick: onConnectOrUpdate }),
           viewCfgBtn,
+          hasCredential && onDisconnect
+            ? el('button', { type: 'button', className: 'btn btn-sm btn-danger', text: zh ? '断开接入（撤销密钥）' : 'Disconnect & Revoke', onClick: onDisconnect })
+            : null,
         ]),
       ]),
     ]),
