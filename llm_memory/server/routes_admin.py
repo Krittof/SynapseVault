@@ -305,8 +305,10 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
                 imported_map[str(r["session_id"])] = (int(r["last_seq"] or 0), str(r["updated_at"] or ""))
         for sess in sessions:
             key = str(sess.get("key") or "")
-            if key in imported_map:
-                imp_seq, imp_at = imported_map[key]
+            alt_sid = str(sess.get("source_session_id") or "")
+            hit = imported_map.get(key) or (imported_map.get(alt_sid) if alt_sid else None)
+            if hit is not None:
+                imp_seq, imp_at = hit
                 sess["imported"] = True
                 sess["imported_turns"] = imp_seq
                 sess["imported_at"] = imp_at
@@ -343,9 +345,11 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
     # --- Safe Opt-In Backup-First One-Click Agent Config Installer ---
     if path == "/v1/agents/install-target" and method == "GET":
         tokens.authorize(tok, "governance_manage")
-        from ..core.agent_installer import detect_agent_config_target
+        from ..core.agent_installer import SUPPORTED_AGENTS, detect_agent_config_target
 
-        ag = (ctx.qs.get("agent") or [""])[0]
+        ag = (ctx.qs.get("agent") or [""])[0].strip().lower()
+        if ag == "all" or not ag:
+            return 200, {"ok": True, "data": {"targets": {a: detect_agent_config_target(a) for a in SUPPORTED_AGENTS}}}
         return 200, {"ok": True, "data": detect_agent_config_target(ag)}
 
     if path == "/v1/agents/install" and method == "POST":

@@ -36,6 +36,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
   const listWrap = el('div', { 'data-tour': 'agents-list' });
   const customIn = el('input', { type: 'text', placeholder: t('agents.addCustomPlaceholder'), style: 'flex:1;min-width:220px;' });
 
+  if (!state.issuedTokensByAgent) state.issuedTokensByAgent = {};
   const agentUi = new Map();
   const extraWorkspaces = new Map();
   let sessionsByAgent = new Map();
@@ -55,7 +56,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
         role: latest?.role || ag.defaultRole,
         allScopes: isAll,
         selectedScopes: new Set(isAll ? ['personal'] : sc),
-        token: '',
+        token: state.issuedTokensByAgent[ag.id] || '',
         format: ag.format,
         connectMode: ag.defaultMode || 'both',
         showSettings: false,
@@ -141,10 +142,12 @@ export async function renderAgentsView(root, { refreshStatus }) {
     listWrap.innerHTML = '';
     summaryPills.innerHTML = '';
     try {
-      const [govRes, tokRes] = await Promise.all([
+      const [govRes, tokRes, targetsRes] = await Promise.all([
         state.api.request('GET', '/v1/governance'),
         state.api.request('GET', '/v1/tokens'),
+        state.api.request('GET', '/v1/agents/install-target?agent=all').catch(() => ({ targets: {} })),
       ]);
+      const installTargets = (targetsRes && targetsRes.targets) || {};
       const polClients = (govRes.policy && govRes.policy.clients) || {};
       const allTokens = tokRes.tokens || [];
       const workspaces = [...(govRes.workspaces || [{ scope: 'personal', workspace_name: 'personal', sessions: [], memories_active: 0 }])];
@@ -182,8 +185,10 @@ export async function renderAgentsView(root, { refreshStatus }) {
         const activeToks = allTokens.filter((tk) => tk.active && ag.clients.includes(tk.client_name));
         const hasCredential = activeToks.length > 0;
         const isMounted = ag.clients.every((c) => (polClients[c]?.included) !== false);
-        const usedTok = activeToks.find((tk) => Boolean(tk.last_used_at));
-        const isVerifiedLive = Boolean(usedTok);
+        const latestTok = activeToks[0] || null;
+        const isVerifiedLive = Boolean(latestTok && latestTok.last_used_at);
+        const installInfo = installTargets[ag.id] || null;
+        const isWrittenOnDisk = Boolean(installInfo && installInfo.already_configured);
         const ui = getUi(ag, activeToks);
         const agSessions = sessionsByAgent.get(ag.id) || [];
 
@@ -208,6 +213,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
             });
             state.lastIssuedToken = issued.token;
             state.lastIssuedClient = ag.clients[0];
+            state.issuedTokensByAgent[ag.id] = issued.token;
             ui.token = issued.token;
             ui.showConfig = true;
             await copyText(issued.token);
@@ -233,9 +239,41 @@ export async function renderAgentsView(root, { refreshStatus }) {
           } catch (e) { showToast(friendlyError(e)); }
         };
 
+        let statusPillEl = null;
+        const subInfoEl = el('div', { className: 'muted' });
+        const syncLiveBadges = (writtenNow, writtenPath) => {
+          const cfgPath = writtenPath || (installInfo && installInfo.target_path) || '';
+          if (statusPillEl) {
+            if (!isMounted) {
+              statusPillEl.className = 'pill pill-danger';
+              statusPillEl.textContent = zh ? '已暂停' : 'Paused';
+            } else if (isVerifiedLive) {
+              statusPillEl.className = 'pill pill-ok';
+              statusPillEl.textContent = zh ? '● 已生效' : '● Live';
+            } else if (writtenNow) {
+              statusPillEl.className = 'pill pill-rec';
+              statusPillEl.textContent = zh ? '✓ 已写入 · 待重启' : '✓ Written · Restart App';
+            } else {
+              statusPillEl.className = 'pill pill-warn';
+              statusPillEl.textContent = zh ? '⏳ 待粘贴生效' : '⏳ Awaiting Config';
+            }
+          }
+          subInfoEl.textContent = hasCredential
+            ? `${roleShort(latestTok.role, zh)} · ${scopesSummary(latestTok.allowed_scopes, wsByScope, zh)} · ${
+                isVerifiedLive
+                  ? (zh ? `最近通信 ${latestTok.last_used_at}` : `Last seen ${latestTok.last_used_at}`)
+                  : writtenNow
+                    ? (zh ? `配置已写入 ${cfgPath}，重启该软件并对话一次即自动变为「● 已生效」` : `Config written to ${cfgPath}; restart app to go Live`)
+                    : (zh ? '密钥已签发，点「权限 / 配置 ▾」一键写入或粘贴配置后重启即可生效' : 'Token issued — auto-write or paste config & restart to activate')
+              }`
+            : (zh ? ag.descZh : ag.descEn);
+        };
+
         const { settingsAcc, configAcc } = buildAgentSettingsAndConfig({
           ag, ui, workspaces, extraWorkspaces, zh, lang: state.lang,
-          statusRuntime: state.status?.runtime, onConnectOrUpdate: connectOrUpdate,
+          statusRuntime: state.status?.runtime, installInfo,
+          onConnectOrUpdate: connectOrUpdate,
+          onInstallChanged: (installedNow, p) => syncLiveBadges(installedNow, p),
         });
 
         const settingsToggleBtn = el('button', {
@@ -272,28 +310,21 @@ export async function renderAgentsView(root, { refreshStatus }) {
               } catch (e) { chk.checked = !chk.checked; showToast(friendlyError(e)); }
             },
           });
-          const statusPill = !isMounted
-            ? el('span', { className: 'pill pill-danger', text: zh ? '已暂停' : 'Paused' })
-            : isVerifiedLive
-              ? el('span', { className: 'pill pill-ok', title: `${zh ? '最近通信' : 'Last seen'}: ${usedTok.last_used_at}`, text: zh ? '● 已生效' : '● Live' })
-              : el('span', { className: 'pill pill-warn', title: zh ? '仅生成了密钥，尚未收到该 Agent 发来的首次请求，请复制下方配置粘贴到对应软件并重启' : 'Token issued; awaiting first request after pasting config', text: zh ? '⏳ 待粘贴生效' : '⏳ Awaiting Config' });
+          statusPillEl = el('span', { className: 'pill' });
           rightControls.append(
             el('label', { className: 'switch' }, [
               chk,
               el('span', { className: 'switch-track' }),
-              statusPill,
+              statusPillEl,
             ]),
             settingsToggleBtn,
           );
         }
-
-        const subInfo = hasCredential
-          ? `${roleShort(activeToks[0].role, zh)} · ${scopesSummary(activeToks[0].allowed_scopes, wsByScope, zh)} · ${isVerifiedLive ? (zh ? `最近通信 ${usedTok.last_used_at}` : `Last seen ${usedTok.last_used_at}`) : (zh ? '密钥已签发，粘贴配置到该软件并重启后自动变为「已生效」' : 'Token issued — paste config into agent & restart to activate')}`
-          : (zh ? ag.descZh : ag.descEn);
+        syncLiveBadges(isWrittenOnDisk, installInfo && installInfo.target_path);
 
         const rowBox = el('div', { className: `agent-row${hasCredential && !isMounted ? ' unmounted' : ''}` }, [
           el('div', { className: 'row-between' }, [
-            el('div', {}, [el('strong', { text: ag.label }), el('div', { className: 'muted', text: subInfo })]),
+            el('div', {}, [el('strong', { text: ag.label }), subInfoEl]),
             rightControls,
           ]),
         ]);

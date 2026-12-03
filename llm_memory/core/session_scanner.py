@@ -320,6 +320,7 @@ def discover_local_sessions(
         scope = slugify_workspace(workspace) if workspace else "personal"
         items.append({
             "key": _session_key(cand.agent, cand.path, cand.virtual_id),
+            "source_session_id": cand.path.parent.name if cand.agent == "dsh" else "",
             "agent": cand.agent,
             "title": title,
             "workspace": workspace or "",
@@ -347,7 +348,7 @@ def import_selected_sessions(
     mode: str = "inbox",
     custom_dir: str | None = None,
     extra_roots: list[dict[str, str]] | None = None,
-    max_turns_per_session: int = 40,
+    max_turns_per_session: int = 60,
     incremental: bool = False,
 ) -> dict[str, Any]:
     """Import ONLY user-selected local sessions (strictly read-only + safety policy filtered)."""

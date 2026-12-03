@@ -1,17 +1,20 @@
-"""Layer 1: Unresolved Conflict Review Queue & Default Decision Resolver.
+"""Layer 1: Unresolved Conflict Review Queue & Atomic Default Decision Resolver.
 
 Surfaces unresolved `contradicts` relations between active, non-suppressed memories
 with deterministic default recommendations (`human_verified > code_observed >
-doc_extracted > agent_inferred`, then `pinned`, then newer `updated_at`), and lets
-humans decide one-by-one or apply default recommendations in one click.
+doc_extracted > agent_inferred`, then `pinned`, then newer `updated_at`).
+Deduplicates symmetric `(A->B, B->A)` pairs, pushes scope/machine isolation into
+SQL, resolves inside one atomic DB transaction without corrupting `pinned` audit
+history, and supports 1-click default resolution.
 """
 
 from __future__ import annotations
 
 from typing import Any, Iterable
 
-from .store import MemoryStore, NotFoundError
-from .validators import ScopeForbiddenError, scope_matches_patterns
+from .db import utc_now
+from .store import ConflictError, MemoryStore, NotFoundError, validate_label
+from .validators import ScopeForbiddenError, build_scope_filter_sql, scope_matches_patterns
 
 CONFLICT_DECISIONS = ("adopt_default", "adopt_winner", "keep_both")
 _AUTH_RANK = {"human_verified": 4, "code_observed": 3, "doc_extracted": 2, "agent_inferred": 1}
@@ -19,6 +22,26 @@ _AUTH_RANK = {"human_verified": 4, "code_observed": 3, "doc_extracted": 2, "agen
 
 def _scope_permitted(scope: str, allowed_scopes: Iterable[str] | None, *, bound_machine: str | None = None) -> bool:
     return scope_matches_patterns(scope, allowed_scopes, bound_machine=bound_machine)
+
+
+def _conflict_scope_clauses(allowed_scopes: Iterable[str] | None, bound_machine: str | None) -> tuple[list[str], list[Any], bool]:
+    clauses = [
+        "r.relation_type = 'contradicts'",
+        "s.status = 'active'",
+        "s.suppressed = 0",
+        "t.status = 'active'",
+        "t.suppressed = 0",
+    ]
+    params: list[Any] = []
+    if allowed_scopes is not None or bound_machine is not None:
+        for alias in ("s.scope", "t.scope"):
+            sc_sql = build_scope_filter_sql(allowed_scopes, bound_machine=bound_machine, col=alias)
+            if sc_sql is not None:
+                if sc_sql[0] == "1=0":
+                    return [], [], True
+                clauses.append(sc_sql[0])
+                params.extend(sc_sql[1])
+    return clauses, params, False
 
 
 def pick_default_conflict_winner(src: dict[str, Any], dst: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str]:
@@ -44,39 +67,77 @@ def pick_default_conflict_winner(src: dict[str, Any], dst: dict[str, Any]) -> tu
     return winner, loser, reason
 
 
+def count_pending_conflicts(
+    store: MemoryStore,
+    *,
+    allowed_scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
+) -> int:
+    """Fast single-query SQL count of unique unordered pending conflict pairs (zero N+1)."""
+    clauses, params, empty = _conflict_scope_clauses(allowed_scopes, bound_machine)
+    if empty:
+        return 0
+    with store.db.read() as conn:
+        row = conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT CASE
+                WHEN r.source_id < r.target_id THEN r.source_id || ':' || r.target_id
+                ELSE r.target_id || ':' || r.source_id
+            END) AS cnt
+            FROM memory_relations r
+            JOIN memories s ON s.id = r.source_id
+            JOIN memories t ON t.id = r.target_id
+            WHERE {' AND '.join(clauses)}
+            """,
+            params,
+        ).fetchone()
+    return int(row["cnt"] or 0) if row else 0
+
+
 def list_pending_conflicts(
     store: MemoryStore,
     *,
     allowed_scopes: Iterable[str] | None = None,
     bound_machine: str | None = None,
+    expected_relation_ids: list[int] | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
-    """List unresolved `contradicts` relations between active, non-suppressed memories with default winner."""
-    lim = max(1, min(int(limit), 200))
+    """List unique unordered unresolved `contradicts` pairs with SQL scope isolation."""
+    lim = max(1, min(int(limit), 500))
+    clauses, params, empty = _conflict_scope_clauses(allowed_scopes, bound_machine)
+    if empty:
+        return []
+    if expected_relation_ids is not None:
+        if not isinstance(expected_relation_ids, list) or not all(type(x) is int and x > 0 for x in expected_relation_ids):
+            raise ValueError("expected_relation_ids must be a list of positive integers")
+        if not expected_relation_ids:
+            return []
+        clauses.append(f"r.id IN ({','.join('?' for _ in expected_relation_ids)})")
+        params.extend(expected_relation_ids)
+    params.append(lim * 2)
     with store.db.read() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT r.id AS rel_id, r.source_id, r.target_id, r.created_at AS rel_created_at
             FROM memory_relations r
             JOIN memories s ON s.id = r.source_id
             JOIN memories t ON t.id = r.target_id
-            WHERE r.relation_type = 'contradicts'
-              AND s.status = 'active' AND s.suppressed = 0
-              AND t.status = 'active' AND t.suppressed = 0
+            WHERE {' AND '.join(clauses)}
             ORDER BY r.id ASC LIMIT ?
             """,
-            (lim * 3,),
+            params,
         ).fetchall()
     out: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[int, int]] = set()
     for r in rows:
-        src = store.get_memory(int(r["source_id"]))
-        dst = store.get_memory(int(r["target_id"]))
-        if src is None or dst is None:
+        sid, tid = int(r["source_id"]), int(r["target_id"])
+        pair = (sid, tid) if sid < tid else (tid, sid)
+        if pair in seen_pairs:
             continue
-        if not (
-            _scope_permitted(str(src["scope"]), allowed_scopes, bound_machine=bound_machine)
-            and _scope_permitted(str(dst["scope"]), allowed_scopes, bound_machine=bound_machine)
-        ):
+        seen_pairs.add(pair)
+        src = store.get_memory(sid)
+        dst = store.get_memory(tid)
+        if src is None or dst is None:
             continue
         winner, loser, reason = pick_default_conflict_winner(src, dst)
         out.append({
@@ -105,50 +166,86 @@ def decide_conflict(
     allowed_scopes: Iterable[str] | None = None,
     bound_machine: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve an unresolved `contradicts` relation (`adopt_default` | `adopt_winner` | `keep_both`)."""
+    """Atomically resolve a `contradicts` pair (`adopt_default` | `adopt_winner` | `keep_both`)."""
+    del relations  # Mutations run atomically inside one SQLite write transaction below.
     if type(relation_id) is not int or relation_id < 1:
         raise ValueError("relation_id must be a positive integer")
     dec = str(decision or "").strip().lower()
     if dec not in CONFLICT_DECISIONS:
         raise ValueError(f"decision must be one of {CONFLICT_DECISIONS}")
-    with store.db.read() as conn:
+    if winner_id is not None and (type(winner_id) is not int or winner_id < 1):
+        raise ValueError("winner_id must be a positive integer")
+    clean_actor = validate_label(actor, "actor")
+    now = utc_now()
+
+    with store.db.write() as conn:
         rel = conn.execute(
             "SELECT * FROM memory_relations WHERE id=? AND relation_type='contradicts'",
             (relation_id,),
         ).fetchone()
-    if rel is None:
-        raise NotFoundError(f"Conflict relation #{relation_id} not found")
-    src = store.get_memory(int(rel["source_id"]))
-    dst = store.get_memory(int(rel["target_id"]))
-    if src is None or dst is None:
-        raise NotFoundError("Conflict endpoint memory not found")
-    if not (
-        _scope_permitted(str(src["scope"]), allowed_scopes, bound_machine=bound_machine)
-        and _scope_permitted(str(dst["scope"]), allowed_scopes, bound_machine=bound_machine)
-    ):
-        raise ScopeForbiddenError("Conflict endpoints include a scope forbidden for this token")
+        if rel is None:
+            raise NotFoundError(f"Conflict relation #{relation_id} not found")
+        sid, tid = int(rel["source_id"]), int(rel["target_id"])
+        srow = conn.execute("SELECT * FROM memories WHERE id=?", (sid,)).fetchone()
+        trow = conn.execute("SELECT * FROM memories WHERE id=?", (tid,)).fetchone()
+        if srow is None or trow is None:
+            raise NotFoundError("Conflict endpoint memory not found")
+        if srow["status"] != "active" or trow["status"] != "active" or int(srow["suppressed"] or 0) or int(trow["suppressed"] or 0):
+            raise ConflictError("Conflict endpoints are no longer both active and unsuppressed")
+        if not (
+            _scope_permitted(str(srow["scope"]), allowed_scopes, bound_machine=bound_machine)
+            and _scope_permitted(str(trow["scope"]), allowed_scopes, bound_machine=bound_machine)
+        ):
+            raise ScopeForbiddenError("Conflict endpoints include a scope forbidden for this token")
 
-    if dec == "keep_both":
-        relations.delete_relation_by_id(relation_id)
-        return {"relation_id": relation_id, "decision": "keep_both", "winner_id": None, "loser_id": None}
+        # Remove contradicts edges in BOTH directions so symmetric pairs never reappear
+        conn.execute(
+            "DELETE FROM memory_relations WHERE relation_type='contradicts' "
+            "AND ((source_id=? AND target_id=?) OR (source_id=? AND target_id=?))",
+            (sid, tid, tid, sid),
+        )
+        if dec == "keep_both":
+            rev = store.db.bump_revision(conn)
+            return {"relation_id": relation_id, "decision": "keep_both", "winner_id": None, "loser_id": None, "global_revision": rev}
 
-    def_win, def_lose, _ = pick_default_conflict_winner(src, dst)
-    if dec == "adopt_default" or winner_id is None:
-        win_id, lose_id = int(def_win["id"]), int(def_lose["id"])
-    else:
-        wid = int(winner_id)
-        if wid == int(src["id"]):
-            win_id, lose_id = int(src["id"]), int(dst["id"])
-        elif wid == int(dst["id"]):
-            win_id, lose_id = int(dst["id"]), int(src["id"])
+        src_d, dst_d = dict(srow), dict(trow)
+        def_win, def_lose, _ = pick_default_conflict_winner(src_d, dst_d)
+        if dec == "adopt_default" or winner_id is None:
+            win_id, lose_id = int(def_win["id"]), int(def_lose["id"])
+        elif winner_id == sid:
+            win_id, lose_id = sid, tid
+        elif winner_id == tid:
+            win_id, lose_id = tid, sid
         else:
             raise ValueError("winner_id must be one of the conflict's memory IDs")
 
-    win_mem = src if win_id == int(src["id"]) else dst
-    relations.add_relation(win_id, lose_id, "supersedes", weight=1.0, confirmed=True)
-    relations.delete_relation_by_id(relation_id)
-    store.set_pinned(win_id, bool(win_mem.get("pinned")), source_authority="human_verified", actor=actor)
-    return {"relation_id": relation_id, "decision": dec, "winner_id": win_id, "loser_id": lose_id}
+        win_row = srow if win_id == sid else trow
+        rev = store.db.bump_revision(conn)
+        # Remove any opposite supersedes edge to prevent mutual supersedes cycles
+        conn.execute(
+            "DELETE FROM memory_relations WHERE relation_type='supersedes' AND source_id=? AND target_id=?",
+            (lose_id, win_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO memory_relations(source_id, target_id, relation_type, weight, confirmed, updated_rev, created_at)
+            VALUES(?, ?, 'supersedes', 1.0, 1, ?, ?)
+            ON CONFLICT(source_id, target_id, relation_type) DO UPDATE SET
+                weight=excluded.weight, confirmed=1, updated_rev=excluded.updated_rev
+            """,
+            (win_id, lose_id, rev, now),
+        )
+        # Update authority directly without touching `pinned` or logging a false "unpin" revision
+        conn.execute(
+            "UPDATE memories SET source_authority='human_verified', updated_rev=?, updated_at=? WHERE id=?",
+            (rev, now, win_id),
+        )
+        conn.execute(
+            "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
+            "VALUES(?, ?, 'conflict_resolve', ?, ?, ?, ?)",
+            (win_id, int(win_row["version"]), win_row["content"], win_row["search_terms"], clean_actor, now),
+        )
+    return {"relation_id": relation_id, "decision": dec, "winner_id": win_id, "loser_id": lose_id, "global_revision": rev}
 
 
 def resolve_all_conflicts_default(
@@ -161,12 +258,13 @@ def resolve_all_conflicts_default(
     bound_machine: str | None = None,
 ) -> dict[str, Any]:
     """One-click resolve listed conflicts by adopting each pair's default recommended winner."""
-    pending = list_pending_conflicts(store, allowed_scopes=allowed_scopes, bound_machine=bound_machine, limit=200)
-    if expected_relation_ids is not None:
-        if not isinstance(expected_relation_ids, list) or not all(type(x) is int and x > 0 for x in expected_relation_ids):
-            raise ValueError("expected_relation_ids must be a list of positive integers")
-        want = set(expected_relation_ids)
-        pending = [c for c in pending if c["relation_id"] in want]
+    pending = list_pending_conflicts(
+        store,
+        allowed_scopes=allowed_scopes,
+        bound_machine=bound_machine,
+        expected_relation_ids=expected_relation_ids,
+        limit=500,
+    )
     resolved, errors = [], []
     for c in pending:
         try:
@@ -183,6 +281,7 @@ def resolve_all_conflicts_default(
 __all__ = [
     "CONFLICT_DECISIONS",
     "pick_default_conflict_winner",
+    "count_pending_conflicts",
     "list_pending_conflicts",
     "decide_conflict",
     "resolve_all_conflicts_default",

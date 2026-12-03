@@ -4,7 +4,7 @@
  */
 import { closeDialog, el, friendlyError, openDialog, showToast, state, t } from './api.js';
 
-export function openBatchModal({ zh, selectedIds, activeScope, kindFilter, authFilter, incSup, authLabel, kinds, authorities, buildSelect, refreshStatus, onDone }) {
+export function openBatchModal({ zh, selectedIds, activeScope, kindFilter, authFilter, pinnedOnly, incSup, authLabel, kinds, authorities, buildSelect, refreshStatus, onDone }) {
   const actSel = buildSelect(
     ['move_scope', 'reclassify', 'replace', 'supersede', 'suppress', 'restore', 'forget'],
     'move_scope',
@@ -44,6 +44,7 @@ export function openBatchModal({ zh, selectedIds, activeScope, kindFilter, authF
         scope: activeScope(),
         kind: kindFilter.value || undefined,
         source_authority: authFilter.value || undefined,
+        pinned: pinnedOnly && pinnedOnly.checked ? true : undefined,
         query_contains: kwIn.value.trim() || undefined,
         include_suppressed: wantIncSup,
       };

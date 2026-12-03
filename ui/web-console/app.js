@@ -3,7 +3,7 @@
  */
 import { closeDialog, copyText, el, friendlyError, showToast, state, t } from './lib/api.js';
 import { maybeAutoPromptEnvReview, openEnvReviewModal } from './lib/env_review_modal.js';
-import { isTourActive, startSpotlightTour, stopSpotlightTour } from './lib/tour.js';
+import { isTourActive, refreshTourLanguage, startSpotlightTour, stopSpotlightTour } from './lib/tour.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderMemoriesView } from './views/memories.js';
 import { renderTopicsView } from './views/topics.js';
@@ -77,6 +77,8 @@ function closeGuideAndDialog() {
 }
 
 function openBeginnerGuideModal() {
+  const authVisible = !document.getElementById('authModal')?.classList.contains('hidden');
+  if (!state.status || authVisible) return;
   closeDialog({ silent: true });
   startSpotlightTour({ navigateTo });
 }
@@ -198,13 +200,13 @@ export async function renderActiveView() {
   }
 }
 
-function toggleLanguage() {
+async function toggleLanguage() {
   state.lang = state.lang === 'zh' ? 'en' : 'zh';
   localStorage.setItem('llmmem.lang', state.lang);
   renderChrome();
   renderStatusBar();
-  if (state.status) renderActiveView();
-  if (isTourActive()) startSpotlightTour({ navigateTo });
+  if (state.status) await renderActiveView();
+  if (isTourActive()) refreshTourLanguage();
 }
 
 async function boot() {

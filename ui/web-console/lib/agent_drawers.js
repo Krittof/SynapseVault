@@ -18,7 +18,7 @@ function wsDisplayLabel(ws, zh) {
   return zh ? `工作区：${ws.workspace_name}${sess}（${ws.memories_active} 条）` : `Workspace: ${ws.workspace_name}${sess} (${ws.memories_active})`;
 }
 
-export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, onConnectOrUpdate }) {
+export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, installInfo, onConnectOrUpdate, onInstallChanged }) {
   // --- Config Accordion (built first so mode selectors & toggle button can control it smoothly) ---
   const cfgModeSel = el('select', {}, getAgentModes(ag.id, lang).map((m) => {
     const o = el('option', { value: m.value, text: m.label });
@@ -43,9 +43,10 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   refreshConfigText();
 
   const canAutoInstall = AUTO_INSTALLABLE_AGENTS.has(ag.id);
-  const autoTargetIn = el('input', { type: 'text', placeholder: zh ? '目标配置文件路径（自动探测）' : 'Target config file path', style: 'flex:1;min-width:240px;' });
+  const autoTargetIn = el('input', { type: 'text', value: (installInfo && installInfo.target_path) || '', placeholder: zh ? '目标配置文件路径（自动探测）' : 'Target config file path', style: 'flex:1;min-width:240px;' });
   const autoStatusEl = el('div', { className: 'muted', style: 'font-size:12px;margin:6px 0;' });
   const autoPreviewBox = el('div');
+  let autoBusy = false;
   const autoConfirmBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm btn-primary hidden',
@@ -53,9 +54,15 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   });
   const autoUninstallBtn = el('button', {
     type: 'button',
-    className: 'btn btn-sm btn-danger hidden',
+    className: `btn btn-sm btn-danger${installInfo && installInfo.already_configured ? '' : ' hidden'}`,
     text: zh ? '↩ 一键卸载移除' : '↩ Uninstall Entry',
   });
+  const invalidateAutoPreview = () => {
+    autoPreviewBox.innerHTML = '';
+    autoConfirmBtn.classList.add('hidden');
+  };
+  autoTargetIn.addEventListener('input', invalidateAutoPreview);
+
   const autoPanelAcc = el('div', { className: 'acc-wrap' }, [
     el('div', { className: 'acc-inner' }, [
       el('div', { className: 'drawer-card', style: 'margin-top:8px;' }, [
@@ -93,10 +100,19 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   };
 
   const runAutoInstall = async (dryRun) => {
+    if (autoBusy) return;
     if (!ui.token) {
       showToast(zh ? '请先点击「一键接入」或「保存并生成接入配置」签发密钥后再一键写入' : 'Issue a token first via Connect before auto-writing');
       return;
     }
+    if (ag.id !== 'dsh' && ui.connectMode === 'auto') {
+      autoPreviewBox.innerHTML = '';
+      autoPreviewBox.appendChild(el('div', { className: 'err', text: zh ? `${ag.label} 的一键自动写入仅写入标准 MCP 配置，请先将上方接入模式切换为「方式 B」或「方式 A+B」。` : `Auto-write for ${ag.label} installs MCP config; switch mode to MCP or A+B first.` }));
+      autoConfirmBtn.classList.add('hidden');
+      return;
+    }
+    autoBusy = true;
+    autoConfirmBtn.disabled = true;
     autoPreviewBox.innerHTML = '';
     try {
       const res = await state.api.request('POST', '/v1/agents/install', {
@@ -122,15 +138,21 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
             ? `✓ 已安全写入 ${res.target_path}${res.backup_path ? `（原文件已备份至 ${res.backup_path}）` : ''}。${res.restart_hint}`
             : `✓ Installed to ${res.target_path}. ${res.restart_hint}`,
         }));
-        showToast(zh ? `${ag.label} 一键写入成功！请重启该软件即可生效` : `${ag.label} config installed!`);
+        showToast(zh ? `${ag.label} 已写入配置！重启该软件并对话一次后自动变为「● 已生效」` : `${ag.label} config installed! Restart app to go Live.`);
+        if (onInstallChanged) onInstallChanged(true, res.target_path);
       }
     } catch (e) {
       autoPreviewBox.appendChild(el('div', { className: 'err', text: friendlyError(e) }));
+    } finally {
+      autoBusy = false;
+      autoConfirmBtn.disabled = false;
     }
   };
 
   autoConfirmBtn.addEventListener('click', () => runAutoInstall(false));
   autoUninstallBtn.addEventListener('click', async () => {
+    if (autoBusy) return;
+    autoBusy = true;
     try {
       const r = await state.api.request('POST', '/v1/agents/uninstall', {
         agent: ag.id, target_path: autoTargetIn.value.trim() || undefined, dry_run: false,
@@ -138,11 +160,13 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
       if (r.removed) {
         showToast(zh ? `已从 ${r.target_path} 卸载 SynapseVault 配置（原文件已备份）` : `Removed SynapseVault config from ${r.target_path}`);
         autoUninstallBtn.classList.add('hidden');
-        autoPreviewBox.innerHTML = '';
+        invalidateAutoPreview();
+        if (onInstallChanged) onInstallChanged(false, r.target_path);
       } else {
         showToast(zh ? '未在目标文件中找到由本工具托管的配置段' : 'No managed entry found');
       }
     } catch (e) { showToast(friendlyError(e)); }
+    finally { autoBusy = false; }
   });
 
   const configAcc = el('div', { className: `acc-wrap${ui.showConfig ? ' open' : ''}` }, [
@@ -203,6 +227,7 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
     modeSelectEl.value = nextMode;
     cfgModeSel.value = nextMode;
     refreshConfigText();
+    invalidateAutoPreview();
   };
   modeSelectEl.addEventListener('change', () => syncMode(modeSelectEl.value));
   cfgModeSel.addEventListener('change', () => syncMode(cfgModeSel.value));

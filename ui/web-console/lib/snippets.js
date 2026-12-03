@@ -62,18 +62,18 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
     const adapterDir = (runtime && runtime.repo_root)
       ? `${String(runtime.repo_root).replace(/\\/g, '/').replace(/\/+$/, '')}/adapter`
       : '<PATH_TO_ADAPTER>';
+    const dshOrigin = String(origin || 'http://127.0.0.1:8765').replace(/^http:\/\/localhost:/i, 'http://127.0.0.1:');
     const hostBlock = [
       zh ? `    # 方式 A：宿主级每轮全自动注入 + 自动上报` : `    # Mode A: Native Host Auto-Inject + Capture`,
       `    - id: dsh-memory-recall`,
       `      name: '${adapterDir}/host-recall.mjs'`,
       `      config:`,
-      `        origin: '${origin}'`,
+      `        origin: '${dshOrigin}'`,
       `        token: '${tok}'`,
-      `        client: 'gui' # CLI 环境可改为 'cli'`,
       `    - id: dsh-memory-capture`,
       `      name: '${adapterDir}/index.mjs'`,
       `      config:`,
-      `        origin: '${origin}'`,
+      `        origin: '${dshOrigin}'`,
       `        token: '${tok}'`,
       `        client: 'gui'`,
     ];
@@ -120,7 +120,7 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
     };
     const mcpObj = {
       mcpServers: {
-        'llm-memory-local': {
+        llm_memory: {
           command: py,
           args: ['-m', 'llm_memory.clients.mcp_stdio', '--origin', origin],
           env: { PYTHONPATH: repo, LLM_MEMORY_TOKEN: tok },
@@ -151,7 +151,7 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
     }, null, 2);
     const mcpJson = JSON.stringify({
       mcpServers: {
-        'llm-memory-local': {
+        llm_memory: {
           command: py,
           args: ['-m', 'llm_memory.clients.mcp_stdio', '--origin', origin],
           env: { PYTHONPATH: repo, LLM_MEMORY_TOKEN: tok },
@@ -177,18 +177,22 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
   if (agentId === 'codex' || format === 'toml') {
     const pyEsc = py.replace(/\\/g, '\\\\');
     const repoEsc = repo.replace(/\\/g, '\\\\');
+    const isWin = /^[A-Za-z]:\\/.test(repo);
     const toml = [
-      '[mcp_servers.llm_memory_local]',
+      '[mcp_servers.llm_memory]',
       `command = "${pyEsc}"`,
       `args = ["-m", "llm_memory.clients.mcp_stdio", "--origin", "${origin}"]`,
       '',
-      '[mcp_servers.llm_memory_local.env]',
+      '[mcp_servers.llm_memory.env]',
       `PYTHONPATH = "${repoEsc}"`,
       `LLM_MEMORY_TOKEN = "${tok}"`,
     ].join('\n');
+    const envPrefix = isWin
+      ? `$env:PYTHONPATH="${repo}"; $env:LLM_MEMORY_TOKEN="${tok}"; `
+      : `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" `;
     const cliLine = [
       zh ? `# 方式 A（CLI 轻量注入 / 包装命令，可配合脚本或自定义启动器调用）：` : `# Mode A (CLI recall helper):`,
-      `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" ${_hookCmd(py, repo, origin, tok, 'text')} --prompt "<YOUR_PROMPT>"`,
+      `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text')} --prompt "<YOUR_PROMPT>"`,
     ].join('\n');
     if (effMode === 'auto') {
       return `${cliLine}\n${zh ? '# 提示：Codex CLI 暂无官方 per-turn Hook，建议选「方式 A + B」用 MCP + AGENTS.md 获得最佳自动召回体验。' : '# Tip: Codex CLI has no native prompt hook yet; Mode A+B (MCP + AGENTS.md) is recommended.'}`;
@@ -197,9 +201,13 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
   }
 
   // 5) Antigravity & Any Custom Agent (JSON MCP + Generic Prompt Hook CLI)
+  const isWin = /^[A-Za-z]:\\/.test(repo);
+  const envPrefix = isWin
+    ? `$env:PYTHONPATH="${repo}"; $env:LLM_MEMORY_TOKEN="${tok}"; `
+    : `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" `;
   const mcpJson = JSON.stringify({
     mcpServers: {
-      'llm-memory-local': {
+      llm_memory: {
         command: py,
         args: ['-m', 'llm_memory.clients.mcp_stdio', '--origin', origin],
         env: { PYTHONPATH: repo, LLM_MEMORY_TOKEN: tok },
@@ -208,7 +216,7 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
   }, null, 2);
   const hookSnippet = [
     zh ? `# 方式 A：通用 Prompt Hook 命令（从 stdin 读取 JSON {"prompt": "..."} 并输出记忆上下文，超时自动静默降级）` : `# Mode A: Universal Prompt Hook command (reads stdin JSON {"prompt": "..."} -> stdout memory context)`,
-    `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" ${_hookCmd(py, repo, origin, tok, 'text')}`,
+    `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text')}`,
   ].join('\n');
 
   if (effMode === 'auto') return hookSnippet;

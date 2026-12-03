@@ -148,10 +148,13 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
         if not id_str.isdigit():
             raise ValueError("conflict relation_id must be a positive integer")
         body = ctx.read_json()
+        raw_wid = body.get("winner_id")
+        if raw_wid is not None and (type(raw_wid) is not int or raw_wid < 1):
+            raise ValueError("winner_id must be a positive integer")
         res = decide_conflict(
             store, s.relations, int(id_str),
             decision=str(body.get("decision") or "adopt_default"),
-            winner_id=int(body["winner_id"]) if body.get("winner_id") is not None else None,
+            winner_id=raw_wid,
             actor=tok.client_name,
             allowed_scopes=tok.allowed_scopes,
             bound_machine=bound_machine,
@@ -191,6 +194,7 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
             target_scope=body.get("target_scope"),
             actor=tok.client_name,
             allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
         )
         s.dsh.retire_pending()
         return 200, {"ok": True, "data": res}
@@ -211,6 +215,7 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
             search_terms=body.get("search_terms"),
             target_scope=body.get("target_scope"),
             allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
         )
         s.dsh.retire_pending()
         return 200, {"ok": True, "data": res}

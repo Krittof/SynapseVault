@@ -54,6 +54,12 @@ export async function openEnvReviewModal({
   let cursor = 0;
   let busy = false;
   let closed = false;
+  const drafts = new Map();
+
+  const syncDismissed = () => {
+    if (queue.length) sessionStorage.setItem(DISMISSED_KEY, queueSignature(queue));
+    else sessionStorage.removeItem(DISMISSED_KEY);
+  };
 
   const fetchQueue = async () => {
     const qs = reviewKind ? `?review_kind=${encodeURIComponent(reviewKind)}&limit=100` : '?limit=100';
@@ -84,8 +90,7 @@ export async function openEnvReviewModal({
 
   const recordDismissed = () => {
     closed = true;
-    if (queue.length) sessionStorage.setItem(DISMISSED_KEY, queueSignature(queue));
-    else sessionStorage.removeItem(DISMISSED_KEY);
+    syncDismissed();
   };
 
   const renderStep = () => {
@@ -110,22 +115,29 @@ export async function openEnvReviewModal({
       const runConflictDecision = async (decision, winnerId) => {
         if (busy) return;
         busy = true;
+        const targetRelId = entry.relation_id;
         try {
           const payload = { decision };
           if (winnerId != null) payload.winner_id = winnerId;
-          const r = await state.api.request('POST', `/v1/reviews/conflicts/${entry.relation_id}/decide`, payload);
+          const r = await state.api.request('POST', `/v1/reviews/conflicts/${targetRelId}/decide`, payload);
           showToast(
             decision === 'keep_both'
               ? (zh ? '已解除冲突，保留双方共存' : 'Conflict cleared; both kept')
               : (zh ? `已裁决：#${r.winner_id} 取代 #${r.loser_id}` : `Resolved: #${r.winner_id} supersedes #${r.loser_id}`),
           );
-          queue.splice(cursor, 1);
+          const rmIdx = queue.findIndex((x) => x.entryType === 'conflict' && x.relation_id === targetRelId);
+          if (rmIdx >= 0) queue.splice(rmIdx, 1);
           if (cursor >= queue.length) cursor = Math.max(0, queue.length - 1);
+          if (closed) syncDismissed();
           if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
           if (onChanged) await onChanged();
           renderStep();
         } catch (e) {
           showToast(friendlyError(e));
+          if (e && (e.status === 404 || e.status === 409)) {
+            await fetchQueue().catch(() => {});
+            renderStep();
+          }
         } finally {
           busy = false;
         }
@@ -138,8 +150,11 @@ export async function openEnvReviewModal({
           const r = await state.api.request('POST', '/v1/reviews/conflicts/resolve-defaults', {
             expected_relation_ids: conflictItems.map((x) => x.relation_id),
           });
-          showToast(zh ? `已按默认推荐处理 ${r.resolved} 组冲突` : `Resolved ${r.resolved} conflicts using defaults`);
+          const errCnt = (r.errors || []).length;
+          const errSuffix = errCnt ? (zh ? `，${errCnt} 组失败` : `, ${errCnt} failed`) : '';
+          showToast(zh ? `已按默认推荐处理 ${r.resolved} 组冲突${errSuffix}` : `Resolved ${r.resolved} conflicts${errSuffix}`);
           await fetchQueue();
+          if (closed) syncDismissed();
           if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
           if (onChanged) await onChanged();
           renderStep();
@@ -160,8 +175,8 @@ export async function openEnvReviewModal({
           zh,
           onDecide: runConflictDecision,
           onResolveAllDefaults: runResolveAllConflicts,
-          onPrev: () => { cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); },
-          onSkip: () => { cursor = (cursor + 1) % queue.length; renderStep(); },
+          onPrev: () => { if (busy) return; cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); },
+          onSkip: () => { if (busy) return; cursor = (cursor + 1) % queue.length; renderStep(); },
         }),
         { onClose: recordDismissed },
       );
@@ -183,22 +198,28 @@ export async function openEnvReviewModal({
     )))];
     const pct = Math.round(((cursor + 1) / queue.length) * 100);
 
+    const draft = drafts.get(item.id) || {};
     const contentIn = el('textarea', { style: 'min-height:92px;' });
-    contentIn.value = item.content || '';
-    const topicIn = el('input', { type: 'text', value: item.topic || '', placeholder: zh ? '专题标签（如 network / toolchain）' : 'Topic slug (e.g. network)' });
+    contentIn.value = draft.content != null ? draft.content : (item.content || '');
+    const topicIn = el('input', { type: 'text', value: draft.topic != null ? draft.topic : (item.topic || ''), placeholder: zh ? '专题标签（如 network / toolchain）' : 'Topic slug (e.g. network)' });
     const kindSel = el('select', {}, ['episode', 'user_profile', 'transient'].map((k) => {
       const o = el('option', { value: k, text: k });
-      if (k === (item.kind || 'episode')) o.selected = true;
+      if (k === (draft.kind || item.kind || 'episode')) o.selected = true;
       return o;
     }));
+    const saveDraft = () => drafts.set(item.id, { content: contentIn.value, topic: topicIn.value, kind: kindSel.value });
+    contentIn.addEventListener('input', saveDraft);
+    topicIn.addEventListener('input', saveDraft);
+    kindSel.addEventListener('change', saveDraft);
 
     const runDecision = async (decision) => {
       if (busy) return;
       busy = true;
+      const targetId = item.id;
       try {
         const body = { decision, content: contentIn.value.trim() || item.content, topic: topicIn.value.trim(), kind: kindSel.value };
         if (decision === 'approve_env') body.target_scope = envTarget;
-        const r = await state.api.request('POST', `/v1/reviews/${item.id}/decide`, body);
+        const r = await state.api.request('POST', `/v1/reviews/${targetId}/decide`, body);
         const label = zh
           ? {
               approve_env: `已允许写入本机环境 (${r.target_scope})`,
@@ -208,13 +229,20 @@ export async function openEnvReviewModal({
             }[decision]
           : `Resolved: ${decision}`;
         showToast(label);
-        queue.splice(cursor, 1);
+        drafts.delete(targetId);
+        const rmIdx = queue.findIndex((x) => x.entryType === 'review' && x.id === targetId);
+        if (rmIdx >= 0) queue.splice(rmIdx, 1);
         if (cursor >= queue.length) cursor = Math.max(0, queue.length - 1);
+        if (closed) syncDismissed();
         if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
         if (onChanged) await onChanged();
         renderStep();
       } catch (e) {
         showToast(friendlyError(e));
+        if (e && (e.status === 404 || e.status === 409)) {
+          await fetchQueue().catch(() => {});
+          renderStep();
+        }
       } finally {
         busy = false;
       }
@@ -297,10 +325,10 @@ export async function openEnvReviewModal({
         : null,
       el('button', { type: 'button', className: 'btn btn-danger', text: zh ? '🗑 忽略丢弃' : '🗑 Discard', onClick: () => runDecision('discard') }),
       queue.length > 1
-        ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏮ 上一条' : '⏮ Prev', onClick: () => { cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); } })
+        ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏮ 上一条' : '⏮ Prev', onClick: () => { if (busy) return; saveDraft(); cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); } })
         : null,
       queue.length > 1
-        ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏭ 跳过看下一条' : '⏭ Skip Next', onClick: () => { cursor = (cursor + 1) % queue.length; renderStep(); } })
+        ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏭ 跳过看下一条' : '⏭ Skip Next', onClick: () => { if (busy) return; saveDraft(); cursor = (cursor + 1) % queue.length; renderStep(); } })
         : null,
     ]);
 

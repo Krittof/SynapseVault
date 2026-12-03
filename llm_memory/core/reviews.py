@@ -20,6 +20,7 @@ from typing import Any, Iterable
 from .batch_ops import record_external_batch
 from .conflict_reviews import (
     CONFLICT_DECISIONS,
+    count_pending_conflicts,
     decide_conflict,
     list_pending_conflicts,
     resolve_all_conflicts_default,
@@ -220,7 +221,7 @@ def count_pending_reviews(
             promo_cnt += c
         else:
             env_cnt += c
-    conflict_cnt = len(list_pending_conflicts(store, allowed_scopes=allowed_scopes, bound_machine=bound_machine, limit=200))
+    conflict_cnt = count_pending_conflicts(store, allowed_scopes=allowed_scopes, bound_machine=bound_machine)
     return {
         "total": env_cnt + promo_cnt + conflict_cnt,
         "machine_env_candidate": env_cnt,
@@ -263,6 +264,7 @@ def decide_review(
     search_terms: Any = None,
     target_scope: str | None = None,
     allowed_scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
 ) -> dict[str, Any]:
     """Atomically resolve one pending review item (`approve_env` | `keep_project` | `promote_personal` | `discard`)."""
     if type(event_id) is not int or event_id < 1:
@@ -285,7 +287,10 @@ def decide_review(
     if raw["status"] != "pending":
         raise ConflictError(f"Review event #{event_id} is already '{raw['status']}'")
     item = _format_review_row(raw)
-    if not _scope_permitted(item["scope"], allowed_scopes):
+    if not (
+        _scope_permitted(item["scope"], allowed_scopes, bound_machine=bound_machine)
+        and _scope_permitted(item["suggested_scope"], allowed_scopes, bound_machine=bound_machine)
+    ):
         raise ScopeForbiddenError(f"Scope '{item['scope']}' is not permitted for this token")
 
     claim_tok, claimed = inbox.claim_events([event_id])
@@ -298,7 +303,7 @@ def decide_review(
             return {"event_id": event_id, "decision": "discard", "status": "skipped", "memory": None}
 
         dest_scope, dest_auth = _resolve_decision_target(item, dec, target_scope)
-        if not _scope_permitted(dest_scope, allowed_scopes):
+        if not _scope_permitted(dest_scope, allowed_scopes, bound_machine=bound_machine):
             raise ScopeForbiddenError(f"Target scope '{dest_scope}' is not permitted for this token")
 
         eff_content = validate_content(content if content is not None else item["content"])
@@ -348,12 +353,13 @@ def approve_all_reviews(
     target_scope: str | None = None,
     actor: str = "admin",
     allowed_scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
 ) -> dict[str, Any]:
     """One-click approve pending reviews into each item's `env:<machine>` (or `personal`) with batch rollback."""
     if review_kind not in REVIEW_KINDS:
         raise ValueError(f"review_kind must be one of {REVIEW_KINDS}")
     pending = list_pending_reviews(
-        store, allowed_scopes=allowed_scopes, review_kind=review_kind,
+        store, allowed_scopes=allowed_scopes, bound_machine=bound_machine, review_kind=review_kind,
         expected_ids=expected_ids, limit=500,
     )
 
@@ -366,7 +372,8 @@ def approve_all_reviews(
         try:
             res = decide_review(
                 store, inbox, item["id"],
-                decision=decision, actor=actor, target_scope=target_scope, allowed_scopes=allowed_scopes,
+                decision=decision, actor=actor, target_scope=target_scope,
+                allowed_scopes=allowed_scopes, bound_machine=bound_machine,
             )
             mem = res.get("memory")
             if mem and mem.get("id"):

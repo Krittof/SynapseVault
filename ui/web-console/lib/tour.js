@@ -118,15 +118,23 @@ export function isTourActive() {
   return Boolean(activeController);
 }
 
+export function refreshTourLanguage() {
+  if (activeController && typeof activeController.refreshLang === 'function') {
+    activeController.refreshLang();
+  }
+}
+
 export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
   stopSpotlightTour();
-  let stepIdx = Math.max(0, Math.min(STEPS.length - 1, startStep));
+  const hasReviewPill = Boolean(document.querySelector('.pill-review'));
+  const activeSteps = STEPS.filter((s) => s.selector !== '.pill-review' || hasReviewPill);
+  let stepIdx = Math.max(0, Math.min(activeSteps.length - 1, startStep));
   let curTarget = null;
   let seq = 0;
 
   const blocker = el('div', { className: 'tour-blocker' });
   const spotlight = el('div', { className: 'tour-spotlight' });
-  const card = el('div', { className: 'tour-card', role: 'dialog', 'aria-modal': 'true' });
+  const card = el('div', { className: 'tour-card', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' });
   document.body.append(blocker, spotlight, card);
 
   const positionElements = () => {
@@ -134,28 +142,31 @@ export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const raw = curTarget.getBoundingClientRect();
+    const topbar = document.querySelector('.topbar');
+    const isTopbarTarget = Boolean(topbar && (curTarget === topbar || topbar.contains(curTarget)));
+    const minTop = isTopbarTarget ? 6 : Math.max(8, (topbar ? topbar.getBoundingClientRect().bottom : 58) + 6);
     const pad = 8;
-    const top = Math.max(8, raw.top - pad);
-    const left = Math.max(8, raw.left - pad);
-    const maxH = Math.min(raw.height + pad * 2, vh - top - 16, Math.round(vh * 0.58));
-    const width = Math.min(raw.width + pad * 2, vw - left - 16);
-    const height = Math.max(36, maxH);
+    const top = Math.max(minTop, Math.min(vh - 60, raw.top - pad));
+    const left = Math.max(8, Math.min(vw - 56, raw.left - pad));
+    const availH = Math.max(36, vh - top - 16);
+    const height = Math.max(36, Math.min(raw.height + pad * 2, availH, Math.round(vh * 0.56)));
+    const width = Math.max(40, Math.min(raw.width + pad * 2, vw - left - 16));
 
     spotlight.style.top = `${top}px`;
     spotlight.style.left = `${left}px`;
-    spotlight.style.width = `${Math.max(40, width)}px`;
+    spotlight.style.width = `${width}px`;
     spotlight.style.height = `${height}px`;
 
     const cw = Math.min(390, vw - 24);
     card.style.width = `${cw}px`;
     const ch = card.offsetHeight || 220;
     const spaceBelow = vh - (top + height) - 16;
-    const spaceAbove = top - 16;
+    const spaceAbove = top - minTop - 8;
 
     let cardTop;
     if (spaceBelow >= ch + 12) cardTop = top + height + 14;
     else if (spaceAbove >= ch + 12) cardTop = top - ch - 14;
-    else cardTop = Math.max(12, Math.min(vh - ch - 12, top + 16));
+    else cardTop = Math.max(minTop, Math.min(vh - ch - 12, vh - ch - 18));
 
     const idealLeft = left + width / 2 - cw / 2;
     const cardLeft = Math.max(12, Math.min(vw - cw - 12, idealLeft));
@@ -165,22 +176,22 @@ export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
 
   const renderCard = () => {
     const zh = state.lang === 'zh';
-    const step = STEPS[stepIdx];
+    const step = activeSteps[stepIdx];
     const isFirst = stepIdx === 0;
-    const isLast = stepIdx === STEPS.length - 1;
+    const isLast = stepIdx === activeSteps.length - 1;
     card.innerHTML = '';
 
-    const dots = STEPS.map((_, idx) => el('button', {
+    const dots = activeSteps.map((_, idx) => el('button', {
       type: 'button',
       className: `tour-dot${idx === stepIdx ? ' active' : ''}`,
-      title: `${idx + 1} / ${STEPS.length}`,
+      title: `${idx + 1} / ${activeSteps.length}`,
       'aria-label': `Step ${idx + 1}`,
       onClick: () => goToStep(idx),
     }));
 
     card.append(
       el('div', { className: 'row-between', style: 'margin-bottom:8px;' }, [
-        el('span', { className: 'pill pill-rec', text: zh ? `新手引导 · ${stepIdx + 1} / ${STEPS.length}` : `Tour · ${stepIdx + 1} / ${STEPS.length}` }),
+        el('span', { className: 'pill pill-rec', text: zh ? `新手引导 · ${stepIdx + 1} / ${activeSteps.length}` : `Tour · ${stepIdx + 1} / ${activeSteps.length}` }),
         el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', title: zh ? '退出引导 (Esc)' : 'Close (Esc)', onClick: stopSpotlightTour }),
       ]),
       el('div', { className: 'tour-title', text: zh ? step.titleZh : step.titleEn }),
@@ -205,8 +216,8 @@ export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
 
   const goToStep = async (nextIdx) => {
     const mySeq = ++seq;
-    stepIdx = Math.max(0, Math.min(STEPS.length - 1, nextIdx));
-    const step = STEPS[stepIdx];
+    stepIdx = Math.max(0, Math.min(activeSteps.length - 1, nextIdx));
+    const step = activeSteps[stepIdx];
     if (step.tab && state.activeTab !== step.tab && typeof navigateTo === 'function') {
       await navigateTo(step.tab);
     }
@@ -214,16 +225,17 @@ export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
     curTarget = await waitForTarget(step.selector, step.fallback);
     if (mySeq !== seq || !activeController) return;
     if (curTarget && curTarget !== document.body && step.tab) {
-      curTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      curTarget.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
     renderCard();
     positionElements();
-    setTimeout(() => { if (mySeq === seq && activeController) positionElements(); }, 260);
+    card.focus({ preventScroll: true });
+    setTimeout(() => { if (mySeq === seq && activeController) positionElements(); }, 280);
   };
 
   const onKey = (ev) => {
     if (ev.key === 'Escape') { ev.stopPropagation(); stopSpotlightTour(); }
-    else if (ev.key === 'ArrowRight') goToStep(stepIdx + 1);
+    else if (ev.key === 'ArrowRight' && stepIdx < activeSteps.length - 1) goToStep(stepIdx + 1);
     else if (ev.key === 'ArrowLeft' && stepIdx > 0) goToStep(stepIdx - 1);
   };
   const onReposition = () => positionElements();

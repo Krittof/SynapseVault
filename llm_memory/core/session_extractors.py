@@ -29,6 +29,7 @@ _BOILERPLATE_PREFIXES = (
     "<system_message>",
     "<context_summary>",
     "<collaboration_mode>",
+    "<long_term_memory_context",
     "<memory_context>",
     "<synapsevault_memory>",
     "[auto-injected ",
@@ -36,7 +37,6 @@ _BOILERPLATE_PREFIXES = (
     "[llm-memory",
     "[系统记忆",
     "[长期记忆",
-    "[记忆 #",
     "规则：请严格仅依据",
     "规则: 请严格仅依据",
     "以下是与当前任务相关的历史记忆",
@@ -45,10 +45,12 @@ _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 _USER_QUERY_RE = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
 _TIMESTAMP_TAG_RE = re.compile(r"<timestamp>.*?</timestamp>", re.S | re.I)
 _TAG_STRIP_RE = re.compile(r"<(?:ADDITIONAL_METADATA|SYSTEM_MESSAGE|CONTEXT_SUMMARY)>.*", re.S)
-_INJECTED_MEM_RE = re.compile(
-    r"(?:<(?:memory_context|synapsevault_memory)>.*?</(?:memory_context|synapsevault_memory)>|\[(?:记忆|Memory)\s*#\d+\s*\|\s*Top-\d+\].*)",
+_INJECTED_XML_RE = re.compile(
+    r"<(?:long_term_memory_context|memory_context|synapsevault_memory)\b[^>]*>.*?</(?:long_term_memory_context|memory_context|synapsevault_memory)>",
     re.S | re.I,
 )
+_INJECTED_LINE_RE = re.compile(r"(?m)^(?:\s*\[(?:记忆|Memory)\s*#\d+\s*\|\s*Top-\d+\][^\n]*\n?)+", re.I)
+_INJECTED_INLINE_RE = re.compile(r"\[(?:记忆|Memory)\s*#\d+\s*\|\s*Top-\d+\][^\n]*", re.I)
 _MD_USER_RE = re.compile(r"(?im)^(?:#{1,6}\s*)?(?:user|human|you)\s*:?\s*$")
 _MD_OTHER_RE = re.compile(r"(?im)^(?:#{1,6}\s*)?(?:assistant|ai|model|system|claude|gpt|codex|cursor)\s*:?\s*$")
 
@@ -63,15 +65,18 @@ def clean_user_text(raw: str) -> str:
     else:
         txt = _TIMESTAMP_TAG_RE.sub("", txt)
         txt = _TAG_STRIP_RE.sub("", txt).strip()
+    txt = _INJECTED_XML_RE.sub("", txt).strip()
+    if not txt:
+        return ""
+    low = txt.casefold()
+    if ("[记忆 #" in txt or "[memory #" in low) and "| top-" in low:
+        txt = _INJECTED_LINE_RE.sub("", txt)
+        txt = _INJECTED_INLINE_RE.sub("", txt).strip()
     if not txt:
         return ""
     low = txt.casefold()
     if any(low.startswith(p) for p in _BOILERPLATE_PREFIXES):
         return ""
-    if ("[记忆 #" in txt or "[memory #" in low) and "| top-" in low:
-        txt = _INJECTED_MEM_RE.sub("", txt).strip()
-        if not txt or "规则：请严格仅依据" in txt or "请严格仅依据本消息" in txt:
-            return ""
     return txt
 
 

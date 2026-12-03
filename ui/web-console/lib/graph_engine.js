@@ -175,12 +175,22 @@ function drawModuleHull2D(ctx, rawPts, color, label, w, h) {
   ctx.setLineDash([6, 4]);
   ctx.stroke();
   ctx.setLineDash([]);
+  const isLight = typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light';
   const topPt = hull.reduce((best, p) => (p.y < best.y ? p : best), hull[0]);
   ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   const tw = ctx.measureText(label).width;
   const lx = Math.max(8, Math.min(w - tw - 10, topPt.x + 14));
   const ly = Math.max(18, Math.min(h - 10, topPt.y - 24));
-  ctx.fillStyle = hexToRgba(color, 0.92);
+  if (isLight) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.fillRect(lx - 4, ly - 11, tw + 8, 15);
+    ctx.strokeStyle = hexToRgba(color, 0.72);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(lx - 4, ly - 11, tw + 8, 15);
+    ctx.fillStyle = '#0f172a';
+  } else {
+    ctx.fillStyle = hexToRgba(color, 0.92);
+  }
   ctx.fillText(label, lx, ly);
   ctx.restore();
 }
@@ -268,8 +278,10 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
 
     ctx.save();
     if (e.layer === 'relation') {
-      const baseColor = e.relation_type === 'contradicts' ? '#f87171' : e.relation_type === 'elaborates' ? '#38bdf8' : '#fbbf24';
-      ctx.strokeStyle = hexToRgba(baseColor, isDim ? 0.08 : (bothFocused ? 0.92 : 0.65));
+      const baseColor = isLight
+        ? (e.relation_type === 'contradicts' ? '#dc2626' : e.relation_type === 'elaborates' ? '#0284c7' : '#b45309')
+        : (e.relation_type === 'contradicts' ? '#f87171' : e.relation_type === 'elaborates' ? '#38bdf8' : '#fbbf24');
+      ctx.strokeStyle = hexToRgba(baseColor, isDim ? 0.1 : (bothFocused ? 0.92 : 0.72));
       ctx.lineWidth = bothFocused && activeMod ? 2.2 : 1.5;
     } else {
       ctx.strokeStyle = isLight

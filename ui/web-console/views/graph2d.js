@@ -221,7 +221,10 @@ export async function renderGraph2dView(root) {
         ]),
       ]),
       el('div', { className: 'row', style: 'margin-bottom:8px;gap:6px;' }, [
-        el('span', { className: 'pill', style: `border-color:${modCol};color:${modCol};`, text: `${modulePrefix(n.scope, 'scope')}${n.scope}` }),
+        el('span', { className: 'pill', style: `border-color:${modCol};color:var(--text);` }, [
+          el('span', { className: 'dot', style: `background:${modCol};margin-right:3px;` }),
+          `${modulePrefix(n.scope, 'scope')}${n.scope}`,
+        ]),
         el('span', { className: `pill ${mounted ? 'pill-ok' : 'pill-warn'}`, text: mounted ? (zh ? '🟢 已挂载' : '🟢 Mounted') : (zh ? '⚪ 已卸挂' : '⚪ Unmounted') }),
         el('span', { className: `pill ${n.source_authority === 'human_verified' ? 'pill-ok' : ''}`, text: authText(n.source_authority, zh) }),
         n.pinned ? el('span', { className: 'pill pill-warn', text: zh ? '📌 红线' : '📌 Pinned' }) : null,

@@ -164,14 +164,14 @@ export async function renderMemoriesView(root, { refreshStatus }) {
         className: 'btn btn-sm btn-primary',
         text: zh ? '🛠 批量纠错 / 迁移 / 替换' : '🛠 Bulk Remediate',
         onClick: () => openBatchModal({
-          zh, selectedIds, activeScope, kindFilter, authFilter, incSup, authLabel,
-          kinds: KINDS, authorities: AUTHORITIES, buildSelect, refreshStatus, onDone: loadList,
+          zh, selectedIds, activeScope, kindFilter, authFilter, pinnedOnly, incSup, authLabel,
+          kinds: KINDS, authorities: AUTHORITIES, buildSelect, refreshStatus, onDone: async () => { await loadModuleOptions(); await loadList(); },
         }),
       }),
       el('button', {
         className: 'btn btn-sm',
         text: zh ? '↩ 批次历史 / 一键回滚' : '↩ Batch Rollback',
-        onClick: () => openBatchesModal({ zh, refreshStatus, onDone: loadList }),
+        onClick: () => openBatchesModal({ zh, refreshStatus, onDone: async () => { await loadModuleOptions(); await loadList(); } }),
       }),
     );
     if (selectedIds.size) {
@@ -181,13 +181,36 @@ export async function renderMemoriesView(root, { refreshStatus }) {
     }
   };
 
+  let loadSeq = 0;
+  const reloadAll = async () => { await loadModuleOptions(); await loadList(); };
+
   const loadList = async () => {
+    const mySeq = ++loadSeq;
     const q = qInput.value.trim();
     const sc = activeScope();
-    listWrap.innerHTML = '';
     renderBulkBar();
     try {
       let items;
+      let searchMeta = '';
+      if (q) {
+        const res = await state.api.request('POST', '/v1/search', {
+          query: q, scope: sc, include_personal: incPersonal.checked, kind: kindFilter.value || undefined, limit: 25,
+        });
+        items = res.results || [];
+        if (authFilter.value) items = items.filter((x) => (x.source_authority || 'agent_inferred') === authFilter.value);
+        if (pinnedOnly.checked) items = items.filter((x) => Boolean(x.pinned));
+        const supInfo = res.superseded_filtered ? ` · superseded_folded=${res.superseded_filtered}` : '';
+        searchMeta = `Tier: ${res.tier} · ${res.elapsed_ms} ms · ${res.reason || 'ok'}${supInfo}`;
+      } else {
+        const qp = new URLSearchParams({ scope: sc, include_suppressed: String(incSup.checked), limit: '100' });
+        if (kindFilter.value) qp.set('kind', kindFilter.value);
+        if (authFilter.value) qp.set('source_authority', authFilter.value);
+        if (pinnedOnly.checked) qp.set('pinned', 'true');
+        const res = await state.api.request('GET', `/v1/memories?${qp.toString()}`);
+        items = res.items || [];
+      }
+      if (mySeq !== loadSeq) return;
+      listWrap.innerHTML = '';
       if (sc !== '*') {
         const modLabel = moduleLabelMap.get(sc) || sc;
         listWrap.appendChild(el('div', { className: 'row-between', style: 'margin:4px 0 8px;' }, [
@@ -198,23 +221,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
           }),
         ]));
       }
-      if (q) {
-        const res = await state.api.request('POST', '/v1/search', {
-          query: q, scope: sc, include_personal: incPersonal.checked, kind: kindFilter.value || undefined, limit: 25,
-        });
-        items = res.results || [];
-        if (authFilter.value) items = items.filter((x) => (x.source_authority || 'agent_inferred') === authFilter.value);
-        if (pinnedOnly.checked) items = items.filter((x) => Boolean(x.pinned));
-        const supInfo = res.superseded_filtered ? ` · superseded_folded=${res.superseded_filtered}` : '';
-        listWrap.appendChild(el('p', { className: 'muted', text: `Tier: ${res.tier} · ${res.elapsed_ms} ms · ${res.reason || 'ok'}${supInfo}` }));
-      } else {
-        const qp = new URLSearchParams({ scope: sc, include_suppressed: String(incSup.checked), limit: '100' });
-        if (kindFilter.value) qp.set('kind', kindFilter.value);
-        if (authFilter.value) qp.set('source_authority', authFilter.value);
-        if (pinnedOnly.checked) qp.set('pinned', 'true');
-        const res = await state.api.request('GET', `/v1/memories?${qp.toString()}`);
-        items = res.items || [];
-      }
+      if (searchMeta) listWrap.appendChild(el('p', { className: 'muted', text: searchMeta }));
       if (!items.length) {
         listWrap.appendChild(el('p', { className: 'muted', text: t('common.noData') }));
         return;
@@ -247,19 +254,21 @@ export async function renderMemoriesView(root, { refreshStatus }) {
         moreBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           openActionMenu(moreBtn, [
-            { label: `✏ ${t('common.edit')}`, onClick: () => openEditModal(m, loadList) },
-            {
-              label: m.pinned ? (zh ? '📌 取消红线' : '📌 Unpin') : (zh ? '📌 设红线' : '📌 Pin Guardrail'),
-              sub: zh ? '每轮强制带入，豁免时间衰减' : 'Always injected, exempt from decay',
-              onClick: async () => {
-                try {
-                  await state.api.request('POST', `/v1/memories/${m.id}/pin`, { pinned: !m.pinned });
-                  await refreshStatus();
-                  await loadList();
-                } catch (e) { showToast(friendlyError(e)); }
-              },
-            },
-            m.kind !== 'persona'
+            { label: `✏ ${t('common.edit')}`, onClick: () => openEditModal(m, reloadAll) },
+            !m.suppressed
+              ? {
+                  label: m.pinned ? (zh ? '📌 取消红线' : '📌 Unpin') : (zh ? '📌 设红线' : '📌 Pin Guardrail'),
+                  sub: zh ? '每轮强制带入，豁免时间衰减' : 'Always injected, exempt from decay',
+                  onClick: async () => {
+                    try {
+                      await state.api.request('POST', `/v1/memories/${m.id}/pin`, { pinned: !m.pinned });
+                      await refreshStatus();
+                      await reloadAll();
+                    } catch (e) { showToast(friendlyError(e)); }
+                  },
+                }
+              : null,
+            !m.suppressed && m.kind !== 'persona'
               ? {
                   label: m.kind === 'user_profile' ? (zh ? '🔓 取消永久保鲜' : '🔓 Remove Decay-Immune') : (zh ? '🔒 永久保鲜' : '🔒 Make Decay-Immune'),
                   sub: m.kind === 'user_profile'
@@ -271,7 +280,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
                       await state.api.request('POST', `/v1/memories/${m.id}/reclassify`, { expected_version: m.version, kind: nextKind });
                       showToast(nextKind === 'user_profile' ? (zh ? `已设为永久保鲜 (#${m.id})` : `Marked decay-immune (#${m.id})`) : (zh ? `已取消永久保鲜 (#${m.id})` : `Reverted to episode (#${m.id})`));
                       await refreshStatus();
-                      await loadList();
+                      await reloadAll();
                     } catch (e) { showToast(friendlyError(e)); }
                   },
                 }
@@ -280,7 +289,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
               ? {
                   label: zh ? '⬆ 晋升为全局记忆' : '⬆ Promote to Global',
                   sub: zh ? '剥离项目细节后写入 personal' : 'Scrub specifics into personal',
-                  onClick: () => openPromoteModal(m, loadList),
+                  onClick: () => openPromoteModal(m, reloadAll),
                 }
               : null,
             {
@@ -289,7 +298,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
                 try {
                   await state.api.request('POST', `/v1/memories/${m.id}/${m.suppressed ? 'restore' : 'suppress'}`, {});
                   await refreshStatus();
-                  await loadList();
+                  await reloadAll();
                 } catch (e) { showToast(friendlyError(e)); }
               },
             },
@@ -303,7 +312,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
                 try {
                   await state.api.request('POST', `/v1/memories/${m.id}/forget`, { reason: 'webui' });
                   await refreshStatus();
-                  await loadList();
+                  await reloadAll();
                 } catch (e) { showToast(friendlyError(e)); }
               },
             },
@@ -364,16 +373,22 @@ export async function renderMemoriesView(root, { refreshStatus }) {
   };
 
   qInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(); });
-  customScopeIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') loadList(); });
+  customScopeIn.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      const v = customScopeIn.value.trim();
+      incPersonal.checked = (!v || v === '*' || v === 'personal');
+      loadList();
+    }
+  });
   moduleSel.addEventListener('change', () => {
     const isCustom = moduleSel.value === '__custom__';
     customScopeIn.classList.toggle('hidden', !isCustom);
-    if (isCustom) { customScopeIn.focus(); return; }
+    if (isCustom) { incPersonal.checked = false; customScopeIn.focus(); return; }
     // Restricting to a concrete project/env module disables personal blending by default so only Module A shows
     incPersonal.checked = (moduleSel.value === '*' || moduleSel.value === 'personal');
     loadList();
   });
-  [kindFilter, authFilter, pinnedOnly, incSup].forEach((n) => n.addEventListener('change', loadList));
+  [kindFilter, authFilter, pinnedOnly, incPersonal, incSup].forEach((n) => n.addEventListener('change', loadList));
 
   searchCard.append(
     h3,
