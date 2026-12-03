@@ -122,11 +122,43 @@ function renderStatusBar() {
   pauseBtn.classList.remove('hidden');
   const s = state.status;
   const zh = state.lang === 'zh';
+  const activeCnt = s.counts?.active ?? 0;
+  const inboxCnt = s.counts?.inbox_pending ?? 0;
   pills.appendChild(el('span', { className: 'pill pill-ok', text: `${zh ? '角色' : 'Role'}: ${s.token_role}` }));
-  pills.appendChild(el('span', { className: 'pill', text: `${zh ? '活跃记忆' : 'Active'}: ${s.counts?.active ?? 0}` }));
-  pills.appendChild(el('span', { className: 'pill', text: `${zh ? '收件箱' : 'Inbox'}: ${s.counts?.inbox_pending ?? 0}` }));
-  pills.appendChild(el('span', { className: 'pill', text: `Rev: ${s.global_revision}` }));
-  if (s.rss_mb != null) pills.appendChild(el('span', { className: 'pill', text: `RAM: ${s.rss_mb} MB` }));
+  pills.appendChild(
+    el('button', {
+      type: 'button',
+      className: 'pill pill-link',
+      title: zh ? '点击直达「记忆库」查看全部活跃记忆' : 'Jump to Official Memories',
+      text: `${zh ? '活跃记忆' : 'Active'}: ${activeCnt}`,
+      onClick: () => navigateTo('memories'),
+    }),
+  );
+  pills.appendChild(
+    el('button', {
+      type: 'button',
+      className: `pill pill-link${inboxCnt > 0 ? ' pill-link-warm' : ''}`,
+      title: zh ? '点击直达「收件箱 & 整理」处理待整理草稿' : 'Jump to Staging Inbox',
+      text: `${zh ? '收件箱' : 'Inbox'}: ${inboxCnt}`,
+      onClick: () => navigateTo('inbox'),
+    }),
+  );
+  pills.appendChild(
+    el('span', {
+      className: 'pill pill-info',
+      title: zh ? '全局单调版本号：每次增删改记忆或回滚自动 +1，用于多 Agent 缓存即时同步与防并发覆盖' : 'Global monotonic revision: increments on every write/rollback for multi-agent cache invalidation',
+      text: `Rev: ${s.global_revision}`,
+    }),
+  );
+  if (s.rss_mb != null) {
+    pills.appendChild(
+      el('span', {
+        className: 'pill pill-info',
+        title: zh ? '本机守护进程当前内存占用（默认 Tier 0 零显存轻量常驻）' : 'Current local daemon RAM usage (Tier 0 zero-VRAM default)',
+        text: `RAM: ${s.rss_mb} MB`,
+      }),
+    );
+  }
   const pr = s.pending_reviews || {};
   const prTotal = Number(pr.total || 0);
   const prConflicts = Number(pr.conflicts || 0);

@@ -104,6 +104,13 @@ html, body {
   font-size: 12px; background: rgba(30, 41, 59, 0.85); border: 1px solid var(--border);
   white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
 }
+.pill-info { cursor: help; }
+.pill-link {
+  cursor: pointer; font-family: inherit; color: var(--text);
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+.pill-link:hover { border-color: var(--accent); background: rgba(56, 189, 248, 0.16); transform: translateY(-1px); }
+.pill-link-warm { border-color: rgba(56, 189, 248, 0.36); }
 .pill-ok { border-color: rgba(52, 211, 153, 0.48); background: rgba(16, 185, 129, 0.12); color: var(--ok); }
 .pill-warn { border-color: rgba(251, 191, 36, 0.48); background: rgba(245, 158, 11, 0.12); color: var(--warn); }
 .pill-danger { border-color: rgba(248, 113, 113, 0.48); background: rgba(239, 68, 68, 0.12); color: var(--danger); }
@@ -377,6 +384,9 @@ canvas.graph-canvas {
 }
 :root[data-theme="light"] .guide-step { background: #f8fafc; }
 :root[data-theme="light"] .pill { background: #f1f5f9; color: #334155; }
+:root[data-theme="light"] .pill-link { background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] .pill-link:hover { border-color: var(--accent); background: rgba(2, 132, 199, 0.1); color: #0369a1; }
+:root[data-theme="light"] .pill-link-warm { border-color: rgba(2, 132, 199, 0.38); }
 :root[data-theme="light"] .pill-ok { background: rgba(5, 150, 105, 0.1); border-color: rgba(5, 150, 105, 0.4); color: #047857; }
 :root[data-theme="light"] .pill-warn { background: rgba(217, 119, 6, 0.11); border-color: rgba(217, 119, 6, 0.42); color: #b45309; }
 :root[data-theme="light"] .pill-danger { background: rgba(220, 38, 38, 0.1); border-color: rgba(220, 38, 38, 0.4); color: #b91c1c; }
