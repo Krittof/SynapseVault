@@ -30,7 +30,7 @@ from .store import MemoryStore, TOKEN_ROLES, normalize_scope, validate_label
 
 READ_OPS = frozenset({
     "status", "search", "recall_packet", "list", "get", "revisions",
-    "topics", "graph", "traces", "export",
+    "topics", "graph", "traces", "export", "modules",
 })
 CAPTURE_OPS = frozenset({"capture"})
 CURATOR_OPS = frozenset({
@@ -48,7 +48,7 @@ DSH_BRIDGE_OPS = frozenset({"dsh_bridge_query"})
 ADMIN_CONFIG_OPS = frozenset({
     "token_manage", "governance_manage", "pause_manage",
     "embedding_config", "persona_manage", "persona_observer_manage",
-    "backup_manage",
+    "backup_manage", "module_manage",
 })
 
 

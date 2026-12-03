@@ -24,6 +24,7 @@ from .validators import (
     MAX_TERM_LEN,
     NotFoundError,
     RELATION_TYPES,
+    SOURCE_AUTHORITIES,
     StoreError,
     TOKEN_ROLES,
     normalize_scope,
@@ -33,6 +34,7 @@ from .validators import (
     validate_kind,
     validate_label,
     validate_search_terms,
+    validate_source_authority,
 )
 from .vector_cache import (
     DEFAULT_VECTOR_CACHE_SIZE,
@@ -45,13 +47,13 @@ from .vector_cache import (
 )
 
 __all__ = [
-    "KINDS", "RELATION_TYPES", "INBOX_STATUSES", "TOKEN_ROLES",
+    "KINDS", "SOURCE_AUTHORITIES", "RELATION_TYPES", "INBOX_STATUSES", "TOKEN_ROLES",
     "MAX_CONTENT", "MAX_SCOPE", "MAX_LABEL", "MAX_SEARCH_TERMS", "MAX_TERM_LEN",
     "MAX_VECTOR_DIM", "MIN_VECTOR_DIM", "DEFAULT_VECTOR_CACHE_SIZE",
     "StoreError", "ConflictError", "NotFoundError",
     "logical_embedding_fingerprint", "validate_label", "normalize_scope",
     "slugify_workspace", "validate_content", "validate_kind", "validate_importance",
-    "validate_search_terms", "encode_vector", "decode_vector", "MemoryStore",
+    "validate_source_authority", "validate_search_terms", "encode_vector", "decode_vector", "MemoryStore",
 ]
 
 
@@ -87,6 +89,7 @@ class MemoryStore:
             "valid_from": row["valid_from"], "valid_until": row["valid_until"],
             "pinned": bool(row["pinned"]) if "pinned" in keys else False,
             "importance": float(row["importance"]) if ("importance" in keys and row["importance"] is not None) else 1.0,
+            "source_authority": str(row["source_authority"]) if ("source_authority" in keys and row["source_authority"]) else "agent_inferred",
             "hit_count": int(row["hit_count"]) if ("hit_count" in keys and row["hit_count"] is not None) else 0,
             "last_hit_at": row["last_hit_at"] if "last_hit_at" in keys else None,
             "event_time": row["event_time"] if "event_time" in keys else None,
@@ -175,7 +178,8 @@ class MemoryStore:
         search_terms: Any = None, topic: str = "", source_client: str = "manual",
         machine: str = "local", session_ref: str = "", valid_from: float | None = None,
         valid_until: float | None = None, pinned: bool = False, importance: float = 1.0,
-        event_time: float | None = None, actor: str = "agent", allow_resurrect: bool = False,
+        source_authority: str | None = None, event_time: float | None = None,
+        actor: str = "agent", allow_resurrect: bool = False,
     ) -> dict[str, Any]:
         content, kind, scope = validate_content(content), validate_kind(kind), normalize_scope(scope)
         terms = validate_search_terms(search_terms)
@@ -185,6 +189,7 @@ class MemoryStore:
         session_ref = validate_label(session_ref, "session_ref", allow_empty=True)
         actor = validate_label(actor, "actor")
         imp = validate_importance(importance)
+        auth = validate_source_authority(source_authority)
         pin_int = 1 if bool(pinned) else 0
         ev_time = float(event_time) if event_time is not None else None
         if valid_from is not None and valid_until is not None and float(valid_from) >= float(valid_until):
@@ -227,13 +232,13 @@ class MemoryStore:
                 INSERT INTO memories(
                     scope, kind, content, search_terms, topic, source_client, machine,
                     session_ref, content_sha256, version, status, suppressed, suppressed_revision,
-                    valid_from, valid_until, pinned, importance, event_time, updated_rev, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
+                    valid_from, valid_until, pinned, importance, source_authority, event_time, updated_rev, created_at, updated_at
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scope, kind, content, json.dumps(terms, ensure_ascii=False), topic,
                     source_client, machine, session_ref, digest, valid_from, valid_until,
-                    pin_int, imp, ev_time, rev, now, now,
+                    pin_int, imp, auth, ev_time, rev, now, now,
                 ),
             )
             mem_id = int(cur.lastrowid)
@@ -256,7 +261,8 @@ class MemoryStore:
         self, *, scope: str | None = "personal", scopes: Iterable[str] | None = None,
         include_suppressed: bool = False, include_forgotten: bool = False,
         kind: str | None = None, topic: str | None = None, machine: str | None = None,
-        source_client: str | None = None, since_rev: int | None = None,
+        source_client: str | None = None, source_authority: str | None = None,
+        pinned_only: bool = False, since_rev: int | None = None,
         limit: int = 10_000, offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -286,6 +292,11 @@ class MemoryStore:
         if source_client is not None:
             clauses.append("source_client=?")
             params.append(validate_label(source_client, "source_client"))
+        if source_authority is not None:
+            clauses.append("source_authority=?")
+            params.append(validate_source_authority(source_authority))
+        if pinned_only:
+            clauses.append("pinned=1")
         if since_rev is not None:
             clauses.append("updated_rev > ?")
             params.append(int(since_rev))
@@ -297,11 +308,15 @@ class MemoryStore:
 
     def correct_memory(
         self, memory_id: int, content: str, expected_version: int, *,
-        search_terms: Any = None, topic: str | None = None, actor: str = "agent",
+        search_terms: Any = None, topic: str | None = None,
+        source_authority: str | None = None, importance: float | None = None,
+        actor: str = "agent",
     ) -> dict[str, Any]:
         if type(memory_id) is not int or memory_id < 1 or type(expected_version) is not int or expected_version < 1:
             raise ValueError("memory_id and expected_version must be positive integers")
         content, actor = validate_content(content), validate_label(actor, "actor")
+        new_auth = validate_source_authority(source_authority) if source_authority is not None else None
+        new_imp = validate_importance(importance) if importance is not None else None
         digest, now = sha256_text(content), utc_now()
         with self.db.write() as conn:
             row = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
@@ -313,11 +328,13 @@ class MemoryStore:
                 raise ConflictError(f"CAS version mismatch for memory #{memory_id}: expected {expected_version}, got {row['version']}")
             terms_json = json.dumps(validate_search_terms(search_terms), ensure_ascii=False) if search_terms is not None else row["search_terms"]
             new_topic = validate_label(topic, "topic", allow_empty=True) if topic is not None else row["topic"]
+            eff_auth = new_auth if new_auth is not None else (row["source_authority"] or "agent_inferred")
+            eff_imp = new_imp if new_imp is not None else float(row["importance"] or 1.0)
             new_ver = expected_version + 1
             rev = self.db.bump_revision(conn)
             conn.execute(
-                "UPDATE memories SET content=?, search_terms=?, topic=?, content_sha256=?, version=?, updated_rev=?, updated_at=? WHERE id=?",
-                (content, terms_json, new_topic, digest, new_ver, rev, now, memory_id),
+                "UPDATE memories SET content=?, search_terms=?, topic=?, source_authority=?, importance=?, content_sha256=?, version=?, updated_rev=?, updated_at=? WHERE id=?",
+                (content, terms_json, new_topic, eff_auth, eff_imp, digest, new_ver, rev, now, memory_id),
             )
             conn.execute(
                 "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
@@ -327,11 +344,15 @@ class MemoryStore:
             updated = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
         return {**self._row_to_dict(updated), "global_revision": rev}
 
-    def set_pinned(self, memory_id: int, pinned: bool, *, importance: float | None = None, actor: str = "agent") -> dict[str, Any]:
+    def set_pinned(
+        self, memory_id: int, pinned: bool, *, importance: float | None = None,
+        source_authority: str | None = None, actor: str = "agent",
+    ) -> dict[str, Any]:
         if type(memory_id) is not int or memory_id < 1 or type(pinned) is not bool:
             raise ValueError("Invalid memory_id or pinned flag")
         actor, now = validate_label(actor, "actor"), utc_now()
         imp = validate_importance(importance) if importance is not None else None
+        auth = validate_source_authority(source_authority) if source_authority is not None else None
         with self.db.write() as conn:
             row = conn.execute("SELECT * FROM memories WHERE id=?", (memory_id,)).fetchone()
             if row is None:
@@ -339,10 +360,11 @@ class MemoryStore:
             if row["status"] != "active":
                 raise ConflictError(f"Memory #{memory_id} is forgotten")
             eff_imp = imp if imp is not None else float(row["importance"] or 1.0)
+            eff_auth = auth if auth is not None else (row["source_authority"] or "agent_inferred")
             rev = self.db.bump_revision(conn)
             conn.execute(
-                "UPDATE memories SET pinned=?, importance=?, updated_rev=?, updated_at=? WHERE id=?",
-                (1 if pinned else 0, eff_imp, rev, now, memory_id),
+                "UPDATE memories SET pinned=?, importance=?, source_authority=?, updated_rev=?, updated_at=? WHERE id=?",
+                (1 if pinned else 0, eff_imp, eff_auth, rev, now, memory_id),
             )
             conn.execute(
                 "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "

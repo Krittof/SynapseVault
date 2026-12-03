@@ -1,0 +1,282 @@
+"""Layer 1: Source authority ranking, bi-temporal supersedes folding, and conflict-safe MMR protection.
+
+Resolves multi-source truth conflicts (e.g. code_observed=A -> human_verified=B -> doc_extracted=C)
+without silently erasing evidence:
+  1. 4-tier authority ranking multiplier: human_verified > code_observed > doc_extracted > agent_inferred.
+  2. Bi-temporal `supersedes` folding: if an active, time-valid memory Y supersedes X, X is folded out
+     of default dynamic recall (yet remains visible via `as_of` time-travel or `include_superseded=True`).
+  3. Conflict-safe MMR protection: confirmed `contradicts` pairs are shielded from MMR duplicate
+     suppression whenever budget allows (`limit >= 2`), and explicitly annotated with `contradiction_hints`
+     so the LLM surfaces the conflict and asks the human rather than guessing.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .lexical import detect_contradictions
+from .relations import RelationsService
+from .validators import SOURCE_AUTHORITIES
+
+AUTHORITY_RANK: dict[str, int] = {
+    "human_verified": 4,
+    "code_observed": 3,
+    "doc_extracted": 2,
+    "agent_inferred": 1,
+}
+
+# Gentle multipliers so lexical/semantic relevance dominates across unrelated topics,
+# while higher-trust evidence cleanly wins among equal-relevance conflicting facts.
+AUTHORITY_MULTIPLIERS: dict[str, float] = {
+    "human_verified": 1.18,
+    "code_observed": 1.08,
+    "doc_extracted": 1.00,
+    "agent_inferred": 0.94,
+}
+
+
+def authority_multiplier(row: dict[str, Any]) -> float:
+    auth = str(row.get("source_authority") or "agent_inferred")
+    return float(AUTHORITY_MULTIPLIERS.get(auth, 1.0))
+
+
+def authority_rank(row: dict[str, Any]) -> int:
+    auth = str(row.get("source_authority") or "agent_inferred")
+    return int(AUTHORITY_RANK.get(auth, 1))
+
+
+def filter_superseded_rows(
+    rows: list[dict[str, Any]],
+    relations: RelationsService | None,
+) -> tuple[list[dict[str, Any]], set[int]]:
+    """Fold out memories superseded by another active, time-valid memory in `rows`.
+
+    Bi-temporally safe because `rows` has already been filtered to active, unsuppressed,
+    time-valid memories at `eval_epoch`. Protects against mutual 2-cycles by keeping the
+    higher-authority (or more recently updated) node rather than dropping both.
+    """
+    if not rows or relations is None:
+        return rows, set()
+    by_id = {int(r["id"]): r for r in rows}
+    ids = list(by_id.keys())
+    adj = relations.get_neighbors(ids, confirmed_only=True)
+
+    # Collect directed confirmed `supersedes` edges within `by_id`
+    sup_edges: set[tuple[int, int]] = set()
+    for src_id, edges in adj.items():
+        for e in edges:
+            if e["relation_type"] == "supersedes" and e["direction"] == "out":
+                dst_id = int(e["neighbor_id"])
+                if dst_id in by_id and dst_id != src_id:
+                    sup_edges.add((src_id, dst_id))
+
+    if not sup_edges:
+        return rows, set()
+
+    superseded: set[int] = set()
+    for src_id, dst_id in sup_edges:
+        if (dst_id, src_id) in sup_edges:
+            # Mutual cycle tie-break: higher authority, then newer updated_at, then higher id wins
+            r_src, r_dst = by_id[src_id], by_id[dst_id]
+            key_src = (authority_rank(r_src), str(r_src.get("updated_at") or ""), src_id)
+            key_dst = (authority_rank(r_dst), str(r_dst.get("updated_at") or ""), dst_id)
+            superseded.add(dst_id if key_src >= key_dst else src_id)
+        else:
+            superseded.add(dst_id)
+
+    if not superseded:
+        return rows, set()
+    return [r for r in rows if int(r["id"]) not in superseded], superseded
+
+
+def build_conflict_map(
+    memory_ids: list[int],
+    relations: RelationsService | None,
+) -> dict[int, set[int]]:
+    """Return symmetric map `memory_id -> set[conflicting_memory_id]` for confirmed `contradicts` edges."""
+    if not memory_ids or relations is None:
+        return {}
+    adj = relations.get_neighbors(memory_ids, confirmed_only=True)
+    cmap: dict[int, set[int]] = {}
+    for mid, edges in adj.items():
+        for e in edges:
+            if e["relation_type"] == "contradicts":
+                nid = int(e["neighbor_id"])
+                if nid != mid:
+                    cmap.setdefault(mid, set()).add(nid)
+                    cmap.setdefault(nid, set()).add(mid)
+    return cmap
+
+
+def protect_conflict_pairs(
+    selected: list[dict[str, Any]],
+    candidate_pool: list[dict[str, Any]],
+    active_by_id: dict[int, dict[str, Any]],
+    conflict_map: dict[int, set[int]],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Ensure confirmed `contradicts` counterparts survive MMR duplicate suppression when `limit >= 2`.
+
+    If an item in `selected` has an active confirmed contradicting memory that was dropped by MMR
+    (or lives in `active_by_id`), bring it into `selected` (appending if room, or replacing the
+    lowest-priority non-guaranteed, non-conflicting tail item) so the LLM sees both sides and
+    can ask the human to resolve the conflict.
+    """
+    if not selected or not conflict_map or limit < 2:
+        return selected
+
+    out = [dict(it) for it in selected]
+    pool_by_id = {int(c["id"]): c for c in candidate_pool}
+    present = {int(it["id"]) for it in out}
+    protected_ids: set[int] = set()
+
+    # Preserve order of initial selected items while checking their conflict partners
+    for item in list(out):
+        mid = int(item["id"])
+        partners = sorted(conflict_map.get(mid, ()))
+        if not partners:
+            continue
+        protected_ids.add(mid)
+        for pid in partners:
+            if pid in present:
+                protected_ids.add(pid)
+                continue
+            src = pool_by_id.get(pid) or active_by_id.get(pid)
+            if src is None:
+                continue
+            cand = dict(src)
+            if pid not in pool_by_id:
+                cand["score"] = round(max(0.15, float(item.get("score") or 0.5) * 0.85), 4)
+            cand["match_channel"] = "conflict_pair"
+            cand["via_memory_id"] = mid
+
+            if len(out) < limit:
+                out.append(cand)
+                present.add(pid)
+                protected_ids.add(pid)
+            else:
+                # Find a replaceable non-guaranteed, non-protected item from the tail (never index 0)
+                replace_idx = None
+                for idx in range(len(out) - 1, 0, -1):
+                    cand_id = int(out[idx]["id"])
+                    if out[idx].get("slot_type") == "guaranteed" or cand_id in protected_ids:
+                        continue
+                    replace_idx = idx
+                    break
+                if replace_idx is not None:
+                    dropped_id = int(out[replace_idx]["id"])
+                    present.discard(dropped_id)
+                    out[replace_idx] = cand
+                    present.add(pid)
+                    protected_ids.add(pid)
+            # Surface at most one direct missing counterpart per seed if budget is tight
+            if len(out) >= limit:
+                break
+    return out
+
+
+def annotate_conflicts(items: list[dict[str, Any]], conflict_map: dict[int, set[int]] | None = None) -> None:
+    """Merge lexical polarity contradictions with explicit graph `contradicts` edges on `items`."""
+    if not items:
+        return
+    detect_contradictions(items)
+    if not conflict_map:
+        return
+    present = {int(it["id"]) for it in items}
+    for it in items:
+        mid = int(it["id"])
+        graph_hits = sorted(cid for cid in conflict_map.get(mid, ()) if cid in present and cid != mid)
+        if not graph_hits:
+            continue
+        merged = sorted(set(int(x) for x in (it.get("contradiction_hints") or [])) | set(graph_hits))
+        it["contradiction_hints"] = merged
+
+
+def format_recall_line(
+    item: dict[str, Any],
+    *,
+    slot_type: str = "dynamic",
+    max_item_chars: int = 360,
+) -> str:
+    """Format a single injected recall bullet with provenance, authority tier, and conflict cue."""
+    mid = int(item["id"])
+    prefix = "PINNED " if slot_type == "guaranteed" else ""
+    auth = str(item.get("source_authority") or "agent_inferred")
+    scope = str(item.get("scope") or "personal")
+    kind = str(item.get("kind") or "episode")
+    machine = str(item.get("machine") or "local")
+    client = str(item.get("source_client") or "manual")
+    tag = f"[{prefix}#{mid} v{item.get('version', 1)} {scope}/{kind} @{machine}/{client} auth={auth}]"
+    hints = item.get("contradiction_hints") or []
+    warn = f" [CONFLICT with={hints}]" if hints else ""
+    content = str(item.get("content") or "")[:max_item_chars]
+    return f"- {tag}{warn} {content}"
+
+
+def assemble_recall_packet_entries(
+    guaranteed: list[dict[str, Any]],
+    dynamic_results: list[dict[str, Any]],
+    eligible_by_id: dict[int, dict[str, Any]],
+    relations: RelationsService | None,
+    *,
+    include_pinned: bool,
+    eff_limit: int,
+    eff_chars: int,
+    max_item_chars: int,
+    notice: str,
+) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge guaranteed + dynamic recall items, protect conflict pairs, annotate, and budget-pack."""
+    merged_raw: list[dict[str, Any]] = [
+        *[{**g, "slot_type": "guaranteed"} for g in guaranteed],
+        *[{**it, "slot_type": "dynamic"} for it in dynamic_results],
+    ]
+    dedup: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for it in merged_raw:
+        mid = int(it["id"])
+        if mid in seen or (it["slot_type"] == "dynamic" and include_pinned and it["kind"] == "persona"):
+            continue
+        seen.add(mid)
+        dedup.append(it)
+    cmap = build_conflict_map([int(it["id"]) for it in dedup], relations)
+    final_list = protect_conflict_pairs(dedup[:eff_limit], dedup, eligible_by_id, cmap, eff_limit)
+    annotate_conflicts(final_list, cmap)
+
+    lines, used_chars, kept, kept_guaranteed = [notice], len(notice), [], []
+    for item in final_list[:eff_limit]:
+        slot_type = str(item.get("slot_type") or "dynamic")
+        line = format_recall_line(item, slot_type=slot_type, max_item_chars=max_item_chars)
+        if used_chars + len(line) + 1 > eff_chars:
+            if slot_type == "guaranteed" and not kept:
+                line = line[: max(80, eff_chars - used_chars - 1)]
+            else:
+                break
+        lines.append(line)
+        used_chars += len(line) + 1
+        entry = {
+            "id": int(item["id"]), "version": item["version"], "suppressed_revision": item["suppressed_revision"],
+            "scope": item["scope"], "kind": item["kind"], "source_authority": item.get("source_authority", "agent_inferred"),
+            "score": item.get("score"), "match_channel": item.get("match_channel"), "slot_type": slot_type,
+            "contradiction_hints": item.get("contradiction_hints") or [],
+            "content": str(item.get("content") or "")[:max_item_chars],
+            "machine": item.get("machine", "local"), "source_client": item.get("source_client", "manual"),
+        }
+        kept.append(entry)
+        if slot_type == "guaranteed":
+            kept_guaranteed.append(entry)
+    return lines, kept, kept_guaranteed
+
+
+__all__ = [
+    "SOURCE_AUTHORITIES",
+    "AUTHORITY_RANK",
+    "AUTHORITY_MULTIPLIERS",
+    "authority_multiplier",
+    "authority_rank",
+    "filter_superseded_rows",
+    "build_conflict_map",
+    "protect_conflict_pairs",
+    "annotate_conflicts",
+    "format_recall_line",
+    "assemble_recall_packet_entries",
+]

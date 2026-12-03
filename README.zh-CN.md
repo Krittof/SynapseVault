@@ -135,9 +135,11 @@ flowchart TD
 ## 核心特性
 
 - **全 Agent 支持三种接入模式（自由选择）**：
-  - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 现已自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位与 `[#id vN @machine/client]` 溯源标签。
-  - **方式 B（标准 MCP 工具 · 16 工具）**：纯标准库 MCP stdio 服务，除读写/整理/关联/向量工具外，新增 **3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）与 **`memory_traces`** 召回审计查询。
+  - **方式 A（每轮全自动注入）**：`dsh` 原生宿主桥；Claude Code (`UserPromptSubmit`)、Cursor (`beforeSubmitPrompt`) 及通用客户端调用内置 fail-closed `hook-inject` —— 自动透传 `trace_id`、`[PINNED #id vN ...]` 红线保障位、`auth=<来源权威度>` 溯源标签与 `[CONFLICT with=...]` 冲突提示。
+  - **方式 B（标准 MCP 工具 · 18 工具）**：纯标准库 MCP stdio 服务，除读写/整理/关联/向量工具外，覆盖 **3 层渐进披露**（`memory_index` / `memory_timeline` / `memory_get`）、**`memory_traces`** 审计、**`memory_pin`** 红线与 **`memory_module`** 模块化记忆包管理。
   - **方式 A + B 同时启用**：每轮自动带入记忆 + 完整 MCP 工具与渐进深挖能力。
+- **4 级来源权威度与冲突保护召回（`v1.2.0`）**：针对“代码实测 A → 人工口头 B → 业务文档 C”等多源真相冲突，按 `human_verified（人工确认）> code_observed（代码实测）> doc_extracted（文档摘录）> agent_inferred（Agent 推断）` 温柔加权；对已被活跃 `supersedes` 边取代的旧记忆自动双时态折叠（历史时间点 `as_of` 仍可回溯）；对已确认 `contradicts` 冲突对**豁免 MMR 去重误杀**并打 `[CONFLICT]` 提示，迫使模型向人核实而非自作主张选错。
+- **模块化记忆包：核心记忆 vs 项目/客户模块一键卸挂（`v1.2.0`）**：将常驻核心记忆（`personal`）与具体项目/客户包（`project:<slug>` / `#topic`）清晰拆分；客户任务完成后，在 WebUI「动态主题」页、CLI（`synapsevault module unmount --scope project:client-x`）或 MCP 一键**「解除挂载」**即可立刻退出后续注入（零删数据、随时一键恢复），也支持整包归档或永久遗忘（内置防误删保护，禁止整包永久删除核心 `personal`）。
 - **可自定义记忆注入预算（省流 / 均衡 / 深度 / 自定义）**：支持在 WebUI 设置页、HTTP `/v1/config/recall-budget` 或 CLI（`synapsevault budget set --preset deep --client claude-code`）动态调整注入条数（`1~15` 条）、红线保障位（`0~5` 条）、字符上限（`240~8000` 字）与 MMR `λ`，支持全局默认 + 单客户端独立覆盖，改完即时生效无需重启客户端。
 - **严格只读的跨平台历史会话扫描**：自动适配 Windows / macOS / Linux 标准路径与环境变量，按 Agent 归类（默认收起，支持勾选全部或单条挑选），支持 Antigravity、Codex、dsh（多帧 `.jsonl.zstd` + `projcache`）、Cursor（`agent-transcripts/*.jsonl` + 零锁只读 `state.vscdb`）、Claude Code 以及自定义扫描目录，绝不改动原软件文件。
 - **可审计治理与只读 Markdown 镜像**：完整 `memory_revisions` 版本链、防复活墓碑、4 级 RBAC `scoped_tokens`、持久化 `recall_traces`（`synapsevault traces`）、红线置顶（`synapsevault pin <id>`），以及一键导出 Git-diff 友好的只读 Markdown 目录树（`synapsevault export-md --out ./mirror`）。

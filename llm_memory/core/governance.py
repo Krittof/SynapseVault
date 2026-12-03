@@ -37,6 +37,8 @@ def default_governance_policy() -> dict[str, Any]:
         "default_machine_included": True,
         "clients": {},   # source_client -> {"included": bool, "auto_consolidate": bool, "note": str}
         "machines": {},  # machine -> {"included": bool, "auto_consolidate": bool, "note": str}
+        "scopes": {},    # scope -> {"included": bool, "auto_consolidate": bool, "note": str}
+        "topics": {},    # topic -> {"included": bool, "auto_consolidate": bool, "note": str}
         "recall_budget": default_recall_budget(),
     }
 
@@ -72,6 +74,8 @@ def normalize_governance_policy(raw: dict[str, Any] | None) -> dict[str, Any]:
         base["default_machine_included"] = raw["default_machine_included"]
     base["clients"] = _clean_source_rules(raw.get("clients"), "source_client")
     base["machines"] = _clean_source_rules(raw.get("machines"), "machine")
+    base["scopes"] = _clean_source_rules(raw.get("scopes"), "scope")
+    base["topics"] = _clean_source_rules(raw.get("topics"), "topic")
     base["recall_budget"] = normalize_recall_budget(raw.get("recall_budget"))
     return base
 
@@ -94,7 +98,7 @@ def save_governance(store: MemoryStore, updates: dict[str, Any], *, replace: boo
     for k in ("auto_inject", "default_client_included", "default_machine_included"):
         if k in updates:
             merged[k] = updates[k]
-    for bucket in ("clients", "machines"):
+    for bucket in ("clients", "machines", "scopes", "topics"):
         if bucket in updates and isinstance(updates[bucket], dict):
             if replace:
                 merged[bucket] = updates[bucket]
@@ -140,13 +144,36 @@ def is_client_included(policy: dict[str, Any], source_client: str | None) -> boo
     return bool(policy.get("default_client_included", True))
 
 
+def is_scope_included(policy: dict[str, Any], scope: str | None) -> bool:
+    name = (scope or "").strip()
+    scopes = policy.get("scopes") or {}
+    if name and name in scopes:
+        return bool(scopes[name].get("included", True))
+    return True
+
+
+def is_topic_included(policy: dict[str, Any], topic: str | None) -> bool:
+    name = (topic or "").strip()
+    topics = policy.get("topics") or {}
+    if name and name in topics:
+        return bool(topics[name].get("included", True))
+    return True
+
+
 def is_record_included(
     policy: dict[str, Any],
     *,
     source_client: str | None = None,
     machine: str | None = None,
+    scope: str | None = None,
+    topic: str | None = None,
 ) -> bool:
-    return is_client_included(policy, source_client) and is_machine_included(policy, machine)
+    return (
+        is_client_included(policy, source_client)
+        and is_machine_included(policy, machine)
+        and is_scope_included(policy, scope)
+        and is_topic_included(policy, topic)
+    )
 
 
 def is_record_auto_consolidate(

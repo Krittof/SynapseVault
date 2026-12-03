@@ -45,6 +45,7 @@ def render_memory_markdown(mem: dict[str, Any], relations: list[dict[str, Any]] 
         f"topic: {_yaml_scalar(mem.get('topic', ''))}",
         f"pinned: {_yaml_scalar(bool(mem.get('pinned', False)))}",
         f"importance: {_yaml_scalar(float(mem.get('importance') if mem.get('importance') is not None else 1.0))}",
+        f"source_authority: {_yaml_scalar(mem.get('source_authority', 'agent_inferred'))}",
         f"source_client: {_yaml_scalar(mem.get('source_client', 'manual'))}",
         f"machine: {_yaml_scalar(mem.get('machine', 'local'))}",
         f"search_terms: {json.dumps(mem.get('search_terms') or [], ensure_ascii=False)}",

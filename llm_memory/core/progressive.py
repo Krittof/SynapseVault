@@ -61,6 +61,7 @@ class ProgressiveDisclosureService:
         mmr: bool = True,
         mmr_lambda: float = 0.72,
         as_of: float | None = None,
+        include_superseded: bool = False,
         trace_client: str | None = None,
         trace_machine: str | None = None,
     ) -> dict[str, Any]:
@@ -75,6 +76,7 @@ class ProgressiveDisclosureService:
             mmr=mmr,
             mmr_lambda=mmr_lambda,
             as_of=as_of,
+            include_superseded=include_superseded,
             record_trace=trace_client is not None,
             trace_client=trace_client,
             trace_machine=trace_machine,
@@ -88,6 +90,7 @@ class ProgressiveDisclosureService:
                 "kind": r["kind"],
                 "topic": r.get("topic") or "",
                 "pinned": bool(r.get("pinned", False)),
+                "source_authority": r.get("source_authority", "agent_inferred"),
                 "title": _compact_title(r["content"]),
                 "score": r.get("score"),
                 "match_channel": r.get("match_channel"),

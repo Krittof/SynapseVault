@@ -65,6 +65,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             mmr=bool(body.get("mmr", True)),
             mmr_lambda=float(body.get("mmr_lambda", 0.72)),
             as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            include_superseded=bool(body.get("include_superseded", False)),
             record_trace=bool(body.get("record_trace", True)),
             trace_client=tok.client_name,
             trace_machine=tok.machine,
@@ -88,6 +89,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             mmr=bool(body["mmr"]) if "mmr" in body and body["mmr"] is not None else None,
             mmr_lambda=float(body["mmr_lambda"]) if body.get("mmr_lambda") is not None else None,
             as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            include_superseded=bool(body.get("include_superseded", False)),
             record_trace=bool(body.get("record_trace", True)),
             trace_client=tok.client_name,
             trace_machine=tok.machine,
@@ -109,6 +111,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             mmr=bool(body.get("mmr", True)),
             mmr_lambda=float(body.get("mmr_lambda", 0.72)),
             as_of=float(body["as_of"]) if body.get("as_of") is not None else None,
+            include_superseded=bool(body.get("include_superseded", False)),
             trace_client=tok.client_name,
             trace_machine=tok.machine,
         )
@@ -174,6 +177,8 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             topic=(qs.get("topic") or [None])[0],
             machine=(qs.get("machine") or [None])[0],
             source_client=(qs.get("source_client") or [None])[0],
+            source_authority=(qs.get("source_authority") or [None])[0],
+            pinned_only=((qs.get("pinned") or ["false"])[0].lower() == "true"),
             limit=int((qs.get("limit") or ["200"])[0]),
             offset=int((qs.get("offset") or ["0"])[0]),
         )
@@ -197,6 +202,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             valid_until=body.get("valid_until"),
             pinned=bool(body.get("pinned", False)),
             importance=body.get("importance", 1.0),
+            source_authority=body.get("source_authority"),
             event_time=body.get("event_time"),
             actor=tok.client_name,
         )
@@ -230,7 +236,10 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
                 assert_content_safe(str(body.get("content") or ""), body.get("search_terms"), blocked_terms=active_blocked_terms(store))
                 updated = store.correct_memory(
                     mid, str(body.get("content") or ""), int(body.get("expected_version", 0)),
-                    search_terms=body.get("search_terms"), topic=body.get("topic"), actor=tok.client_name,
+                    search_terms=body.get("search_terms"), topic=body.get("topic"),
+                    source_authority=body.get("source_authority"),
+                    importance=body.get("importance") if "importance" in body else None,
+                    actor=tok.client_name,
                 )
                 s.dsh.retire_pending(memory_id=mid)
                 return 200, {"ok": True, "data": updated}
@@ -248,6 +257,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
                     mid,
                     bool(body.get("pinned", True)),
                     importance=body.get("importance") if "importance" in body else None,
+                    source_authority=body.get("source_authority") if "source_authority" in body else None,
                     actor=tok.client_name,
                 )
                 s.dsh.retire_pending(memory_id=mid)
@@ -300,6 +310,28 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             include_suppressed=bool(body.get("include_suppressed", ((qs.get("include_suppressed") or ["false"])[0].lower() == "true"))),
         )
         return (200, {"ok": True, "result": data}) if path == "/api/visualize/3d" else (200, {"ok": True, "data": data})
+
+    if path == "/v1/modules" and method == "GET":
+        tokens.authorize(tok, "modules")
+        from ..core.modules import list_memory_modules
+
+        return 200, {"ok": True, "data": list_memory_modules(store, allowed_scopes=tok.allowed_scopes)}
+
+    if path == "/v1/modules/action" and method == "POST":
+        tokens.authorize(tok, "module_manage")
+        body = ctx.read_json()
+        from ..core.modules import apply_module_action
+
+        res = apply_module_action(
+            store,
+            action=str(body.get("action") or ""),
+            scope=body.get("scope"),
+            topic=body.get("topic"),
+            actor=tok.client_name,
+            reason=str(body.get("reason") or ""),
+        )
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
 
     if path == "/v1/relations" and method == "POST":
         tokens.authorize(tok, "relate")

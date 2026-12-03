@@ -14,8 +14,9 @@ import sys
 from typing import Any
 
 from .. import __version__
+from ..core.modules import MODULE_ACTIONS
 from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT, load_protected_text
-from ..core.store import KINDS, RELATION_TYPES
+from ..core.store import KINDS, RELATION_TYPES, SOURCE_AUTHORITIES
 from .http_client import MemoryHttpClient
 
 MAX_LINE = 4 * 1024 * 1024
@@ -43,6 +44,7 @@ TOOLS: list[dict[str, Any]] = [
                 "mmr": {"type": "boolean", "default": True},
                 "mmr_lambda": {"type": "number", "minimum": 0.05, "maximum": 1.0, "default": 0.72},
                 "as_of": {"type": "number"},
+                "include_superseded": {"type": "boolean", "default": False},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -137,6 +139,9 @@ TOOLS: list[dict[str, Any]] = [
                 "source_client": {"type": "string"},
                 "machine": {"type": "string"},
                 "session_ref": {"type": "string", "default": ""},
+                "source_authority": {"type": "string", "enum": list(SOURCE_AUTHORITIES), "default": "agent_inferred"},
+                "pinned": {"type": "boolean", "default": False},
+                "importance": {"type": "number", "minimum": 0.1, "maximum": 5.0, "default": 1.0},
             },
             "required": ["content"],
             "additionalProperties": False,
@@ -154,6 +159,8 @@ TOOLS: list[dict[str, Any]] = [
                 "content": {"type": "string", "minLength": 1, "maxLength": 20000},
                 "search_terms": {"type": "array", "items": {"type": "string"}},
                 "topic": {"type": "string"},
+                "source_authority": {"type": "string", "enum": list(SOURCE_AUTHORITIES)},
+                "importance": {"type": "number", "minimum": 0.1, "maximum": 5.0},
             },
             "required": ["memory_id", "expected_version", "content"],
             "additionalProperties": False,
@@ -241,6 +248,7 @@ TOOLS: list[dict[str, Any]] = [
                 "kind": {"type": "string", "enum": list(KINDS)},
                 "mmr": {"type": "boolean", "default": True},
                 "as_of": {"type": "number"},
+                "include_superseded": {"type": "boolean", "default": False},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -290,6 +298,37 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_pin",
+        "description": "Pin/unpin a memory as a guaranteed guardrail slot or update its importance/source_authority (admin role required).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {"type": "integer", "minimum": 1},
+                "pinned": {"type": "boolean", "default": True},
+                "importance": {"type": "number", "minimum": 0.1, "maximum": 5.0},
+                "source_authority": {"type": "string", "enum": list(SOURCE_AUTHORITIES)},
+            },
+            "required": ["memory_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    {
+        "name": "memory_module",
+        "description": "List Core vs Project/Topic memory modules, or modularly unmount/remount/suppress/restore/forget a finished client scope or topic.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", *MODULE_ACTIONS], "default": "list"},
+                "scope": {"type": "string"},
+                "topic": {"type": "string"},
+                "reason": {"type": "string", "maxLength": 240, "default": ""},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
 ]
 
@@ -347,6 +386,14 @@ class DaemonMCPBackend:
             q = {k: str(v) for k, v in args.items() if v is not None and str(v) != ""}
             qs = ("?" + urllib.parse.urlencode(q)) if q else ""
             return c.request("GET", f"/v1/traces{qs}")
+        if name == "memory_pin":
+            mid = int(args["memory_id"])
+            return c.request("POST", f"/v1/memories/{mid}/pin", {k: v for k, v in args.items() if k != "memory_id"})
+        if name == "memory_module":
+            act = str(args.get("action") or "list").strip().lower()
+            if act == "list":
+                return c.request("GET", "/v1/modules")
+            return c.request("POST", "/v1/modules/action", args)
         raise ValueError(f"Unknown tool: {name}")
 
 

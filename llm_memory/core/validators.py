@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 KINDS = ("persona", "user_profile", "episode", "transient")
+SOURCE_AUTHORITIES = ("human_verified", "code_observed", "doc_extracted", "agent_inferred")
 RELATION_TYPES = ("related", "supersedes", "depends_on", "contradicts", "elaborates")
 INBOX_STATUSES = ("pending", "claimed", "consolidated", "skipped")
 TOKEN_ROLES = ("admin", "curator", "contributor", "reader")
@@ -69,6 +70,17 @@ def validate_kind(value: Any) -> str:
     if not isinstance(value, str) or value not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}")
     return value
+
+
+def validate_source_authority(value: Any, *, default: str = "agent_inferred") -> str:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    if not isinstance(value, str):
+        raise ValueError(f"source_authority must be one of {SOURCE_AUTHORITIES}")
+    cleaned = value.strip().lower()
+    if cleaned not in SOURCE_AUTHORITIES:
+        raise ValueError(f"source_authority must be one of {SOURCE_AUTHORITIES}")
+    return cleaned
 
 
 def validate_importance(value: Any) -> float:

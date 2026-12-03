@@ -1,8 +1,8 @@
-# SynapseVault 完整操作手册（v1.1.1）
+# SynapseVault 完整操作手册（v1.2.0）
 
 [English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
 
-本手册涵盖 **SynapseVault（突触记忆库）v1.1.1** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、16 个 MCP 工具、自定义注入预算、召回审计排错与加密备份恢复流程。
+本手册涵盖 **SynapseVault（突触记忆库）v1.2.0** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、18 个 MCP 工具、4 级来源权威度与冲突保护、模块化记忆包卸挂、自定义注入预算、召回审计排错与加密备份恢复流程。
 
 ---
 
@@ -110,9 +110,17 @@ python -m llm_memory.clients.cli search "Redis pool" --scope project:shop --limi
 # 快速投递原始笔记到 Staging Inbox（<5ms，过安全拦截）
 python -m llm_memory.clients.cli capture "结算服务统一采用 Decimal 四舍五入" --scope project:shop --client cli
 
-# 置顶 / 取消置顶项目或全局红线保障位（Pinned 槽位永不被挤出，且豁免衰减）
-python -m llm_memory.clients.cli pin 12 --importance 2.0
+# 置顶 / 取消置顶项目或全局红线保障位，并可选指定权重与来源权威度
+python -m llm_memory.clients.cli pin 12 --importance 2.0 --authority human_verified
 python -m llm_memory.clients.cli pin 12 --unpin
+
+# 模块化记忆包管理：核心记忆 (personal) vs 项目/客户模块一键卸挂、恢复、归档或删除 (v1.2.0)
+python -m llm_memory.clients.cli module list
+python -m llm_memory.clients.cli module unmount --scope project:client-alpha --reason "客户项目已结项"
+python -m llm_memory.clients.cli module remount --scope project:client-alpha
+python -m llm_memory.clients.cli module unmount --topic alpha-migration
+python -m llm_memory.clients.cli module suppress --scope project:client-alpha
+python -m llm_memory.clients.cli module forget --scope project:client-alpha --reason "合同终止"
 
 # 查看 / 修改自定义记忆注入预算（即时生效，无需重启客户端）
 python -m llm_memory.clients.cli budget show
@@ -154,7 +162,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. 16 个标准 MCP 工具速查
+## 4. 18 个标准 MCP 工具速查
 
 | 分类 | 工具名 | 用途 | 最低角色要求 |
 | :--- | :--- | :--- | :--- |
@@ -168,8 +176,10 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_consolidate_pull` | 拉取脱敏后的收件箱整理任务包（带 `claim_token`） | `curator` |
 | | `memory_consolidate_commit` | 原子提交提炼后的正式记忆、关系边与已处理收件箱 ID | `curator` |
 | | `memory_relate` | 在两条活跃记忆之间创建 1-hop 类型关系边 | `curator` |
-| **管理员治理** | `memory_add` | 直接写入正式记忆（走密钥与屏蔽词安全拦截） | `admin` |
+| **管理员治理** | `memory_add` | 直接写入正式记忆（支持 `source_authority`、`pinned`、`importance`） | `admin` |
 | | `memory_correct` | 带 CAS 乐观锁版本号修订记忆并写入 `memory_revisions` | `admin` |
+| | `memory_pin` | 置顶/取消红线保障位，或更新 `importance` / `source_authority` | `admin` |
+| | `memory_module` | 列出核心 vs 项目/主题模块，或一键 `unmount`/`remount`/`suppress`/`restore`/`forget` | `reader`（list）/`admin`（写） |
 | | `memory_suppress` | 软抑制（`suppress`）或恢复（`restore`）单条记忆 | `admin` |
 | | `memory_forget` | 永久遗忘并写入防复活墓碑（`curator` 调此工具返回 403） | `admin` |
 | **向量同步** | `memory_vectors_missing` | 列出某逻辑指纹下缺失向量的活跃记忆 | `curator` |

@@ -1,8 +1,8 @@
-# SynapseVault Full User & Operations Manual (v1.1.1)
+# SynapseVault Full User & Operations Manual (v1.2.0)
 
 [简体中文版](USER_MANUAL.zh-CN.md) | [Beginner Quick-Start Guide](BEGINNER_GUIDE.md) | [Back to README](../README.md)
 
-This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.1.1**, including where the management UIs live and how to open them, every CLI subcommand, all 16 MCP tools, customizable recall budgets, post-mortem recall trace audits, and encrypted hot backups.
+This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.2.0**, including where the management UIs live and how to open them, every CLI subcommand, all 18 MCP tools, 4-tier source authority & conflict-safe recall, modular project/topic memory packs, customizable recall budgets, post-mortem recall trace audits, and encrypted hot backups.
 
 ---
 
@@ -109,9 +109,17 @@ python -m llm_memory.clients.cli search "Redis pool" --scope project:shop --limi
 # Capture a raw note into Staging Inbox (<5 ms, secret-screened)
 python -m llm_memory.clients.cli capture "Use Decimal half-up rounding for tax calculations" --scope project:shop --client cli
 
-# Pin / unpin a critical guardrail memory (guaranteed slot + exempt from decay)
-python -m llm_memory.clients.cli pin 12 --importance 2.0
+# Pin / unpin a critical guardrail memory and optionally set importance / source_authority
+python -m llm_memory.clients.cli pin 12 --importance 2.0 --authority human_verified
 python -m llm_memory.clients.cli pin 12 --unpin
+
+# Modular Memory Packs: unmount/remount/archive/forget finished client scopes or topics (v1.2.0)
+python -m llm_memory.clients.cli module list
+python -m llm_memory.clients.cli module unmount --scope project:client-alpha --reason "client finished"
+python -m llm_memory.clients.cli module remount --scope project:client-alpha
+python -m llm_memory.clients.cli module unmount --topic alpha-migration
+python -m llm_memory.clients.cli module suppress --scope project:client-alpha
+python -m llm_memory.clients.cli module forget --scope project:client-alpha --reason "contract ended"
 
 # Show or tune global & per-client recall injection budgets (live, zero client restart)
 python -m llm_memory.clients.cli budget show
@@ -153,7 +161,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. Complete 16-Tool MCP Reference
+## 4. Complete 18-Tool MCP Reference
 
 | Category | Tool Name | Purpose | Min Role |
 | :--- | :--- | :--- | :--- |
@@ -167,8 +175,10 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_consolidate_pull` | Pull secret-scrubbed Staging Inbox packet with `claim_token` | `curator` |
 | | `memory_consolidate_commit` | Atomically commit distilled memories, relations, and inbox IDs | `curator` |
 | | `memory_relate` | Add a directed 1-hop typed relation edge between two active memories | `curator` |
-| **Admin Governance** | `memory_add` | Directly insert an official memory (secret/blocked-term screened) | `admin` |
+| **Admin Governance** | `memory_add` | Directly insert an official memory (supports `source_authority`, `pinned`, `importance`) | `admin` |
 | | `memory_correct` | Update an active memory with CAS optimistic version lock + revision log | `admin` |
+| | `memory_pin` | Pin/unpin a guardrail slot or update `importance` / `source_authority` | `admin` |
+| | `memory_module` | List Core vs Project/Topic packs, or `unmount`/`remount`/`suppress`/`restore`/`forget` | `reader` (list) / `admin` (write) |
 | | `memory_suppress` | Soft-suspend (`suppress`) or restore (`restore`) a memory | `admin` |
 | | `memory_forget` | Permanently forget a memory and write an anti-resurrection tombstone | `admin` |
 | **Vector Sync** | `memory_vectors_missing` | List active memories missing vectors for a logical fingerprint | `curator` |

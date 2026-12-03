@@ -16,7 +16,7 @@ import threading
 import uuid
 from typing import Callable
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _V2_DDL: tuple[str, ...] = (
     """
@@ -256,11 +256,26 @@ def _migrate_to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 3")
 
 
+def _migrate_to_v4(conn: sqlite3.Connection) -> None:
+    """Apply additive v4 schema upgrade: 4-tier source_authority column + index."""
+    existing_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    if "source_authority" not in existing_cols:
+        conn.execute(
+            "ALTER TABLE memories ADD COLUMN source_authority TEXT NOT NULL DEFAULT 'agent_inferred' "
+            "CHECK(source_authority IN ('human_verified', 'code_observed', 'doc_extracted', 'agent_inferred'))"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_memories_authority ON memories(scope, source_authority, status, suppressed)"
+    )
+    conn.execute("PRAGMA user_version = 4")
+
+
 # Ordered incremental schema migrations: (target_version, migration_fn)
-# Future Track 2 / v4 upgrades simply append (4, _migrate_to_v4), etc.
+# Future Track 2 / v5 upgrades simply append (5, _migrate_to_v5), etc.
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_to_v2),
     (3, _migrate_to_v3),
+    (4, _migrate_to_v4),
 )
 
 
