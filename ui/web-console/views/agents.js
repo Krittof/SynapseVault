@@ -310,7 +310,11 @@ export async function renderAgentsView(root, { refreshStatus }) {
 
       summaryPills.append(
         el('span', { className: 'pill pill-ok', text: `${zh ? '已生效' : 'Live'}: ${liveCnt}` }),
-        pendingCnt > 0 ? el('span', { className: 'pill pill-warn', text: `${zh ? '待粘贴配置' : 'Awaiting Paste'}: ${pendingCnt}` }) : null,
+      );
+      if (pendingCnt > 0) {
+        summaryPills.appendChild(el('span', { className: 'pill pill-warn', text: `${zh ? '待粘贴配置' : 'Awaiting Paste'}: ${pendingCnt}` }));
+      }
+      summaryPills.append(
         el('span', { className: 'pill pill-danger', text: `${zh ? '已暂停' : 'Paused'}: ${pausedCnt}` }),
         el('span', { className: 'pill', text: `${zh ? '未接入' : 'Not Connected'}: ${unsetCnt}` }),
       );
