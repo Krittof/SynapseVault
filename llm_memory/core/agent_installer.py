@@ -31,6 +31,7 @@ _MANAGED_BLOCK_RE = re.compile(
     re.S,
 )
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{16,256}$")
+_DSH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _TOML_MANUAL_RE = re.compile(r'(?m)^\s*(?:\[mcp_servers\.(?:"llm_memory"|llm_memory|llm_memory_local)\]|mcp_servers\.(?:"llm_memory"|llm_memory)\b)')
 
 SUPPORTED_AGENTS = ("antigravity", "cursor", "claude", "codex", "dsh")
@@ -81,13 +82,23 @@ def _validate_loopback_origin(origin: str, *, dsh_strict: bool = False) -> str:
     return f"{scheme}://{host_fmt}:{port}"
 
 
+def _safe_is_file(p: Path) -> bool:
+    try:
+        return p.is_file()
+    except OSError:
+        return False
+
+
 def _allowed_roots_for_agent(agent_id: str) -> tuple[list[Path], set[Path]]:
     """Return `(allowed_dir_roots, allowed_exact_files)` tightly scoped to one agent's config locations."""
     home = Path.home()
+    claude_dirs = [home / ".claude", home / "Library" / "Application Support" / "Claude"]
+    if os.environ.get("APPDATA"):
+        claude_dirs.append(Path(os.environ["APPDATA"]) / "Claude")
     dir_map = {
         "antigravity": [home / ".gemini"],
         "cursor": [home / ".cursor"],
-        "claude": [home / ".claude"],
+        "claude": claude_dirs,
         "codex": [home / ".codex"],
         "dsh": [home / ".dsh"],
     }
@@ -115,37 +126,38 @@ def _resolve_default_target(agent_id: str) -> tuple[Path, str, str]:
         if os.environ.get("ANTIGRAVITY_HOME"):
             cands.append(Path(os.environ["ANTIGRAVITY_HOME"]).expanduser() / "config" / "mcp_config.json")
         cands.append(home / ".gemini" / "config" / "mcp_config.json")
-        pick = next((p for p in cands if p.is_file()), cands[0])
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "json", "重启 Antigravity 或重载 MCP 配置后立即生效。"
     if ag == "cursor":
         cands = []
         if os.environ.get("CURSOR_HOME"):
             cands.append(Path(os.environ["CURSOR_HOME"]).expanduser() / "mcp.json")
         cands.append(home / ".cursor" / "mcp.json")
-        pick = next((p for p in cands if p.is_file()), cands[0])
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "json", "重启 Cursor 或在 Cursor Settings -> MCP 点击刷新后生效。"
     if ag == "claude":
         cands = []
         if os.environ.get("CLAUDE_CONFIG_DIR"):
             cands.append(Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "claude_desktop_config.json")
         cands.extend([home / ".claude.json", home / ".claude" / "settings.json"])
-        pick = next((p for p in cands if p.is_file()), cands[0])
+        if os.environ.get("APPDATA"):
+            cands.append(Path(os.environ["APPDATA"]) / "Claude" / "claude_desktop_config.json")
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "json", "重启 Claude Code / Desktop 后生效。"
     if ag == "codex":
         cands = []
         if os.environ.get("CODEX_HOME"):
             cands.append(Path(os.environ["CODEX_HOME"]).expanduser() / "config.toml")
         cands.append(home / ".codex" / "config.toml")
-        pick = next((p for p in cands if p.is_file()), cands[0])
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "toml", "重新开启 Codex 会话后自动加载 MCP 记忆工具。"
     if ag == "dsh":
-        # Prefer an actually existing cordis.patch.yml (checking canonical ~/.dsh/profiles/web first!)
         cands = [home / ".dsh" / "profiles" / "web" / "cordis.patch.yml"]
         if os.environ.get("DSH_HOME"):
             dsh_env = Path(os.environ["DSH_HOME"]).expanduser()
             cands.extend([dsh_env / "profiles" / "web" / "cordis.patch.yml", dsh_env / "cordis.patch.yml"])
         cands.append(home / ".dsh" / "cordis.patch.yml")
-        pick = next((p for p in cands if p.is_file()), cands[0])
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "yaml", "重启 DeepSeek Harness (dsh) 后每轮自动召回与捕获立即生效。"
     raise ValueError(f"Unsupported agent '{agent_id}'. Supported: {', '.join(SUPPORTED_AGENTS)}")
 
@@ -164,20 +176,24 @@ def _is_link_or_junction(p: Path) -> bool:
 
 
 def _is_already_configured(path: Path, fmt: str) -> bool:
-    if not path.is_file():
+    if not _safe_is_file(path):
         return False
     try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        raw = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
         return False
     if fmt == "json":
         try:
-            obj = json.loads(raw or "{}")
+            obj = json.loads(raw.strip() or "{}")
             servers = obj.get("mcpServers") if isinstance(obj, dict) else None
             return isinstance(servers, dict) and ("llm_memory" in servers or "llm-memory-local" in servers)
         except json.JSONDecodeError:
             return False
-    return (MARKER_START in raw) or ("dsh-memory-recall" in raw) or ("dsh-memory-capture" in raw) or bool(_TOML_MANUAL_RE.search(raw))
+    return (
+        (MARKER_START in raw)
+        or any(k in raw for k in ("dsh-memory-recall", "dsh-memory-capture", "mcp-llm-memory"))
+        or bool(_TOML_MANUAL_RE.search(raw))
+    )
 
 
 def detect_agent_config_target(agent_id: str) -> dict[str, Any]:
@@ -187,7 +203,7 @@ def detect_agent_config_target(agent_id: str) -> dict[str, Any]:
         "agent": agent_id.strip().lower(),
         "target_path": str(target),
         "format": fmt,
-        "exists": target.is_file(),
+        "exists": _safe_is_file(target),
         "already_configured": _is_already_configured(target, fmt),
         "restart_hint": hint,
     }
@@ -277,7 +293,8 @@ def _validate_target_path(agent_id: str, raw_path: str | None, default_path: Pat
                     break
                 if _is_link_or_junction(parent):
                     raise ValueError(f"Refusing symlink/junction ancestor in path: {parent}")
-    return raw
+        return resolved
+    return raw.resolve()
 
 
 def _atomic_write_with_backup(target: Path, content: str) -> str | None:
@@ -305,17 +322,31 @@ def _atomic_write_with_backup(target: Path, content: str) -> str | None:
         raise ValueError(f"Failed to write config file '{target}': {exc.strerror or exc}") from exc
 
 
+def _read_config_utf8(target: Path) -> str:
+    try:
+        return target.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"Config file '{target}' is not valid UTF-8; please convert or merge manually") from exc
+    except OSError as exc:
+        raise ValueError(f"Failed to read config file '{target}': {exc.strerror or exc}") from exc
+
+
 def _check_yaml_sequence_root(raw: str) -> str:
-    stripped = raw.strip()
-    if not stripped or stripped == "[]":
-        return ""
+    non_comment: list[str] = []
     for line in raw.splitlines():
         s = line.strip()
         if not s or s.startswith("#") or s == "---":
             continue
-        if s == "..." or not s.startswith("-"):
-            raise ValueError("Existing YAML file does not have a standard top-level sequence root ('- ...'); please merge manually to avoid YAML syntax errors")
-        break
+        if s == "...":
+            raise ValueError("Existing YAML file contains a '...' document-end marker; please merge manually")
+        non_comment.append(line)
+    if not non_comment:
+        return raw
+    if len(non_comment) == 1 and non_comment[0].strip() == "[]":
+        return ""
+    first = non_comment[0]
+    if not (first == "-" or first.startswith("- ")):
+        raise ValueError("Existing YAML file does not have a column-0 sequence root ('- ...'); please merge manually to avoid YAML syntax errors")
     return raw
 
 
@@ -334,8 +365,13 @@ def install_agent_config(
     default_target, fmt, hint = _resolve_default_target(ag)
     eff_origin = _validate_loopback_origin(origin, dsh_strict=(ag == "dsh"))
     eff_token = str(token or "").strip()
-    if not _TOKEN_RE.fullmatch(eff_token):
-        raise ValueError("Token must be 16–256 URL-safe characters ([A-Za-z0-9._-])")
+    tok_pat = _DSH_TOKEN_RE if ag == "dsh" else _TOKEN_RE
+    if not tok_pat.fullmatch(eff_token):
+        raise ValueError(
+            "DSH adapter token must be 32–128 characters ([A-Za-z0-9_-])"
+            if ag == "dsh"
+            else "Token must be 16–256 URL-safe characters ([A-Za-z0-9._-])"
+        )
     eff_mode = str(mode or ("auto" if ag == "dsh" else "both")).strip().lower()
     if eff_mode not in ("auto", "mcp", "both"):
         raise ValueError("mode must be 'auto', 'mcp', or 'both'")
@@ -343,11 +379,8 @@ def install_agent_config(
         raise ValueError(f"Auto-write for '{ag}' installs MCP config; please switch mode to 'mcp' or 'both' (or copy the Hook rule snippet manually)")
     target = _validate_target_path(ag, target_path, default_target, allow_custom_root=_allow_custom_root)
 
-    existed = target.is_file()
-    try:
-        existing_raw = target.read_text(encoding="utf-8", errors="replace") if existed else ""
-    except OSError as exc:
-        raise ValueError(f"Failed to read config file '{target}': {exc.strerror or exc}") from exc
+    existed = _safe_is_file(target)
+    existing_raw = _read_config_utf8(target) if existed else ""
 
     if fmt == "json":
         obj = json.loads(existing_raw) if existing_raw.strip() else {}
@@ -418,12 +451,12 @@ def uninstall_agent_config(
     ag = str(agent_id or "").strip().lower()
     default_target, fmt, hint = _resolve_default_target(ag)
     target = _validate_target_path(ag, target_path, default_target, allow_custom_root=_allow_custom_root)
-    if not target.is_file():
+    if not _safe_is_file(target):
         return {"removed": False, "target_path": str(target), "reason": "file_not_found"}
 
-    raw = target.read_text(encoding="utf-8", errors="replace")
+    raw = _read_config_utf8(target)
     if fmt == "json":
-        obj = json.loads(raw or "{}")
+        obj = json.loads(raw.strip() or "{}")
         servers = obj.get("mcpServers") if isinstance(obj, dict) else None
         if not isinstance(servers, dict) or ("llm_memory" not in servers and "llm-memory-local" not in servers):
             return {"removed": False, "target_path": str(target), "reason": "entry_not_found"}

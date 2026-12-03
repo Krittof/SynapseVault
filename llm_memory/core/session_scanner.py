@@ -320,7 +320,7 @@ def discover_local_sessions(
         scope = slugify_workspace(workspace) if workspace else "personal"
         items.append({
             "key": _session_key(cand.agent, cand.path, cand.virtual_id),
-            "source_session_id": cand.path.parent.name if cand.agent == "dsh" else "",
+            "source_session_id": (cand.path.stem if cand.path.suffix.lower() == ".json" else cand.path.parent.name) if cand.agent == "dsh" else "",
             "agent": cand.agent,
             "title": title,
             "workspace": workspace or "",

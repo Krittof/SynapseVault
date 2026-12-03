@@ -136,6 +136,9 @@ export async function openEnvReviewModal({
           showToast(friendlyError(e));
           if (e && (e.status === 404 || e.status === 409)) {
             await fetchQueue().catch(() => {});
+            if (closed) syncDismissed();
+            if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
+            if (onChanged) await onChanged();
             renderStep();
           }
         } finally {
@@ -264,6 +267,7 @@ export async function openEnvReviewModal({
             : `Approved ${r.approved} items${errSuffix} (batch ${r.batch_id || '-'}, rollback supported)`,
         );
         await fetchQueue();
+        if (closed) syncDismissed();
         if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
         if (onChanged) await onChanged();
         renderStep();

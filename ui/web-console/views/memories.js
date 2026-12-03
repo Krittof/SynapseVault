@@ -342,7 +342,11 @@ export async function renderMemoriesView(root, { refreshStatus }) {
       }
       tbl.appendChild(tbody);
       listWrap.appendChild(el('div', { className: 'table-wrap' }, tbl));
-    } catch (e) { listWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) })); }
+    } catch (e) {
+      if (mySeq !== loadSeq) return;
+      listWrap.innerHTML = '';
+      listWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
+    }
   };
 
   const loadModuleOptions = async () => {
@@ -447,7 +451,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
           aContent.value = '';
           aAliases.value = '';
           aPinned.checked = false;
-          if (activeScope() !== '*' && activeScope() !== sc) { moduleSel.value = '*'; customScopeIn.classList.add('hidden'); }
+          if (activeScope() !== '*' && activeScope() !== sc) { moduleSel.value = '*'; customScopeIn.classList.add('hidden'); incPersonal.checked = true; }
           showToast(t('common.saved'));
           await refreshStatus();
           await loadModuleOptions();

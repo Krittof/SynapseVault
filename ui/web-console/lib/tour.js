@@ -245,7 +245,12 @@ export async function startSpotlightTour({ navigateTo, startStep = 0 } = {}) {
   window.addEventListener('keydown', onKey, true);
 
   activeController = {
-    refreshLang: () => { renderCard(); positionElements(); },
+    refreshLang: async () => {
+      const step = activeSteps[stepIdx];
+      curTarget = await waitForTarget(step.selector, step.fallback, 450);
+      renderCard();
+      positionElements();
+    },
     cleanup: () => {
       window.removeEventListener('resize', onReposition);
       window.removeEventListener('scroll', onReposition, true);

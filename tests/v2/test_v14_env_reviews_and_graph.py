@@ -563,11 +563,54 @@ class TestV14EnvReviewsAndGraph(unittest.TestCase):
         with self.assertRaises(ScopeForbiddenError):
             decide_review(self.store, self.inbox, ev_other["id"], decision="approve_env", allowed_scopes=["*"], bound_machine="laptop-a")
 
-        # 4) P0-1, P0-2, P0-3, P0-4, P1-1, P1-2: Hardened installer strictly inside temp directory
+        # 4) P0-1, P0-2, P0-3, P0-4, P1-1, P1-2, R2 P1-2/P1-3/P2-2: Hardened installer strictly inside temp directory
         tmp = Path(self._tmp.name) / "agent_cfg_sandbox"
         tmp.mkdir(parents=True, exist_ok=True)
-        tok1 = "lm2_test_token_12345678"
-        tok2 = "lm2_test_token_87654321"
+        tok1 = "lm2_test_token_1234567890abcdef123456"
+        tok2 = "lm2_test_token_fedcba0987654321654321"
+
+        # R2 P1-1: Shared-node conflicts in resolve_all_conflicts_default MUST NOT flip precomputed defaults mid-loop
+        from llm_memory.core.conflict_reviews import resolve_all_conflicts_default
+        sm1 = self.store.add_memory("Mid authority M1", scope="project:r2c", topic="t", source_authority="doc_extracted")
+        sm2 = self.store.add_memory("Low authority M2", scope="project:r2c", topic="t", source_authority="agent_inferred")
+        sm3 = self.store.add_memory("High authority M3", scope="project:r2c", topic="t", source_authority="human_verified")
+        sr1 = self.rels.add_relation(sm1["id"], sm2["id"], "contradicts")
+        sr2 = self.rels.add_relation(sm1["id"], sm3["id"], "contradicts")
+        ra_shared = resolve_all_conflicts_default(self.store, self.rels, expected_relation_ids=[sr1["id"], sr2["id"]], actor="admin")
+        by_rel = {it["relation_id"]: it["winner_id"] for it in ra_shared["items"]}
+        self.assertEqual(by_rel[sr1["id"]], sm1["id"])
+        self.assertEqual(by_rel[sr2["id"]], sm3["id"])
+
+        # R2 P1-3: DSH token shorter than 32 chars rejected cleanly
+        with self.assertRaises(ValueError):
+            install_agent_config("dsh", mode="auto", origin="http://127.0.0.1:8765", token="lm2_short_token_12345", target_path=str(tmp / "cordis.patch.yml"), dry_run=True, _allow_custom_root=True)
+
+        # R2 P1-2: YAML document-end '...', indented root, and '-foo:' mapping rejected; commented '[]' accepted
+        for bad_name, bad_yaml in (
+            ("cordis.patch.yml", "---\n- insert:\n  - id: a\n...\n"),
+            ("cordis.patch.yaml", "  - insert:\n      - id: a\n"),
+        ):
+            bp = tmp / f"bad_{bad_name}"
+            bp.parent.mkdir(parents=True, exist_ok=True)
+            sub_dir = tmp / bad_name.replace(".", "_")
+            sub_dir.mkdir(exist_ok=True)
+            bf = sub_dir / bad_name
+            bf.write_text(bad_yaml, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                install_agent_config("dsh", mode="auto", origin="http://127.0.0.1:8765", token=tok1, target_path=str(bf), dry_run=True, _allow_custom_root=True)
+        comm_empty_dir = tmp / "commented_empty"
+        comm_empty_dir.mkdir(exist_ok=True)
+        ce_yaml = comm_empty_dir / "cordis.patch.yml"
+        ce_yaml.write_text("# DSH patch\n[]\n", encoding="utf-8")
+        ce_res = install_agent_config("dsh", mode="auto", origin="http://127.0.0.1:8765", token=tok1, target_path=str(ce_yaml), dry_run=False, _allow_custom_root=True)
+        self.assertTrue(ce_res["installed"])
+
+        # R2 P2-2: UTF-8 BOM JSON handled cleanly without error
+        bom_dir = tmp / "bom_json"
+        bom_dir.mkdir(exist_ok=True)
+        bom_j = bom_dir / "mcp.json"
+        bom_j.write_bytes('\ufeff{"mcpServers": {}}\n'.encode("utf-8"))
+        self.assertTrue(install_agent_config("cursor", mode="mcp", origin="http://127.0.0.1:8765", token=tok1, target_path=str(bom_j), dry_run=False, _allow_custom_root=True)["installed"])
 
         # P0-1: Unexpected filename & outside-home path rejected when _allow_custom_root=False
         with self.assertRaises(ValueError):

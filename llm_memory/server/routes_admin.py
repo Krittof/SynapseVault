@@ -306,13 +306,15 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         for sess in sessions:
             key = str(sess.get("key") or "")
             alt_sid = str(sess.get("source_session_id") or "")
-            hit = imported_map.get(key) or (imported_map.get(alt_sid) if alt_sid else None)
+            exact_hit = imported_map.get(key)
+            alt_hit = imported_map.get(alt_sid) if (exact_hit is None and alt_sid) else None
+            hit = exact_hit if exact_hit is not None else alt_hit
             if hit is not None:
                 imp_seq, imp_at = hit
                 sess["imported"] = True
-                sess["imported_turns"] = imp_seq
+                sess["imported_turns"] = imp_seq if exact_hit is not None else int(sess.get("user_turns") or 0)
                 sess["imported_at"] = imp_at
-                sess["has_new_turns"] = int(sess.get("user_turns") or 0) > imp_seq
+                sess["has_new_turns"] = (exact_hit is not None) and (int(sess.get("user_turns") or 0) > imp_seq)
             else:
                 sess["imported"] = False
                 sess["imported_turns"] = 0
@@ -349,7 +351,13 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
 
         ag = (ctx.qs.get("agent") or [""])[0].strip().lower()
         if ag == "all" or not ag:
-            return 200, {"ok": True, "data": {"targets": {a: detect_agent_config_target(a) for a in SUPPORTED_AGENTS}}}
+            targets_out: dict[str, Any] = {}
+            for a in SUPPORTED_AGENTS:
+                try:
+                    targets_out[a] = detect_agent_config_target(a)
+                except Exception as exc:
+                    targets_out[a] = {"agent": a, "target_path": "", "exists": False, "already_configured": False, "error": str(exc)}
+            return 200, {"ok": True, "data": {"targets": targets_out}}
         return 200, {"ok": True, "data": detect_agent_config_target(ag)}
 
     if path == "/v1/agents/install" and method == "POST":

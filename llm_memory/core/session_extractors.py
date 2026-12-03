@@ -37,6 +37,7 @@ _BOILERPLATE_PREFIXES = (
     "[llm-memory",
     "[系统记忆",
     "[长期记忆",
+    '{"schema":"dsh-host-context-v1"',
     "规则：请严格仅依据",
     "规则: 请严格仅依据",
     "以下是与当前任务相关的历史记忆",
@@ -69,7 +70,7 @@ def clean_user_text(raw: str) -> str:
     if not txt:
         return ""
     low = txt.casefold()
-    if ("[记忆 #" in txt or "[memory #" in low) and "| top-" in low:
+    if ("[记忆" in txt or "[memory" in low) and "top-" in low:
         txt = _INJECTED_LINE_RE.sub("", txt)
         txt = _INJECTED_INLINE_RE.sub("", txt).strip()
     if not txt:

@@ -41,9 +41,14 @@ export function getAgentModes(agentId, lang = 'zh') {
   ];
 }
 
-function _hookCmd(py, repo, origin, tok, fmt = 'text') {
+function _yamlSq(val) {
+  return `'${String(val || '').replace(/'/g, "''")}'`;
+}
+
+function _hookCmd(py, repo, origin, tok, fmt = 'text', { isWin = false } = {}) {
   const pyQ = py.includes(' ') ? `"${py}"` : py;
-  return `${pyQ} -m llm_memory.clients.cli hook-inject --origin ${origin} --format ${fmt}`;
+  const invoke = isWin && pyQ.startsWith('"') ? `& ${pyQ}` : pyQ;
+  return `${invoke} -m llm_memory.clients.cli hook-inject --origin ${origin} --format ${fmt}`;
 }
 
 export function buildMcpSnippet(origin, runtime, token, format = 'json') {
@@ -62,19 +67,19 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
     const adapterDir = (runtime && runtime.repo_root)
       ? `${String(runtime.repo_root).replace(/\\/g, '/').replace(/\/+$/, '')}/adapter`
       : '<PATH_TO_ADAPTER>';
-    const dshOrigin = String(origin || 'http://127.0.0.1:8765').replace(/^http:\/\/localhost:/i, 'http://127.0.0.1:');
+    const dshOrigin = String(origin || 'http://127.0.0.1:8765').replace(/^http:\/\/(?:localhost|\[::1\]):/i, 'http://127.0.0.1:');
     const hostBlock = [
       zh ? `    # 方式 A：宿主级每轮全自动注入 + 自动上报` : `    # Mode A: Native Host Auto-Inject + Capture`,
       `    - id: dsh-memory-recall`,
-      `      name: '${adapterDir}/host-recall.mjs'`,
+      `      name: ${_yamlSq(`${adapterDir}/host-recall.mjs`)}`,
       `      config:`,
-      `        origin: '${dshOrigin}'`,
-      `        token: '${tok}'`,
+      `        origin: ${_yamlSq(dshOrigin)}`,
+      `        token: ${_yamlSq(tok)}`,
       `    - id: dsh-memory-capture`,
-      `      name: '${adapterDir}/index.mjs'`,
+      `      name: ${_yamlSq(`${adapterDir}/index.mjs`)}`,
       `      config:`,
-      `        origin: '${dshOrigin}'`,
-      `        token: '${tok}'`,
+      `        origin: ${_yamlSq(dshOrigin)}`,
+      `        token: ${_yamlSq(tok)}`,
       `        client: 'gui'`,
     ];
     const mcpBlock = [
@@ -84,15 +89,15 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
       `      config:`,
       `        serverName: llm_memory`,
       `        transport: stdio`,
-      `        command: '${py}'`,
+      `        command: ${_yamlSq(py)}`,
       `        args:`,
       `          - '-m'`,
       `          - 'llm_memory.clients.mcp_stdio'`,
       `          - '--origin'`,
-      `          - '${origin}'`,
+      `          - ${_yamlSq(dshOrigin)}`,
       `        env:`,
-      `          PYTHONPATH: '${repo}'`,
-      `          LLM_MEMORY_TOKEN: '${tok}'`,
+      `          PYTHONPATH: ${_yamlSq(repo)}`,
+      `          LLM_MEMORY_TOKEN: ${_yamlSq(tok)}`,
       `        failOnStartupError: false`,
     ];
     const lines = [zh ? `# 粘贴到 dsh profile 目录下的 cordis.patch.yml（如 profiles/web/cordis.patch.yml）` : `# Paste into your dsh profile cordis.patch.yml`, `- insert:`];
@@ -175,24 +180,22 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
 
   // 4) Codex -> ~/.codex/config.toml + CLI hook helper
   if (agentId === 'codex' || format === 'toml') {
-    const pyEsc = py.replace(/\\/g, '\\\\');
-    const repoEsc = repo.replace(/\\/g, '\\\\');
     const isWin = /^[A-Za-z]:\\/.test(repo);
     const toml = [
       '[mcp_servers.llm_memory]',
-      `command = "${pyEsc}"`,
-      `args = ["-m", "llm_memory.clients.mcp_stdio", "--origin", "${origin}"]`,
+      `command = ${JSON.stringify(py)}`,
+      `args = ["-m", "llm_memory.clients.mcp_stdio", "--origin", ${JSON.stringify(origin)}]`,
       '',
       '[mcp_servers.llm_memory.env]',
-      `PYTHONPATH = "${repoEsc}"`,
-      `LLM_MEMORY_TOKEN = "${tok}"`,
+      `PYTHONPATH = ${JSON.stringify(repo)}`,
+      `LLM_MEMORY_TOKEN = ${JSON.stringify(tok)}`,
     ].join('\n');
     const envPrefix = isWin
-      ? `$env:PYTHONPATH="${repo}"; $env:LLM_MEMORY_TOKEN="${tok}"; `
-      : `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" `;
+      ? `$env:PYTHONPATH=${JSON.stringify(repo)}; $env:LLM_MEMORY_TOKEN=${JSON.stringify(tok)}; `
+      : `PYTHONPATH=${JSON.stringify(repo)} LLM_MEMORY_TOKEN=${JSON.stringify(tok)} `;
     const cliLine = [
       zh ? `# 方式 A（CLI 轻量注入 / 包装命令，可配合脚本或自定义启动器调用）：` : `# Mode A (CLI recall helper):`,
-      `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text')} --prompt "<YOUR_PROMPT>"`,
+      `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text', { isWin })} --prompt "<YOUR_PROMPT>"`,
     ].join('\n');
     if (effMode === 'auto') {
       return `${cliLine}\n${zh ? '# 提示：Codex CLI 暂无官方 per-turn Hook，建议选「方式 A + B」用 MCP + AGENTS.md 获得最佳自动召回体验。' : '# Tip: Codex CLI has no native prompt hook yet; Mode A+B (MCP + AGENTS.md) is recommended.'}`;
@@ -203,8 +206,8 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
   // 5) Antigravity & Any Custom Agent (JSON MCP + Generic Prompt Hook CLI)
   const isWin = /^[A-Za-z]:\\/.test(repo);
   const envPrefix = isWin
-    ? `$env:PYTHONPATH="${repo}"; $env:LLM_MEMORY_TOKEN="${tok}"; `
-    : `PYTHONPATH="${repo}" LLM_MEMORY_TOKEN="${tok}" `;
+    ? `$env:PYTHONPATH=${JSON.stringify(repo)}; $env:LLM_MEMORY_TOKEN=${JSON.stringify(tok)}; `
+    : `PYTHONPATH=${JSON.stringify(repo)} LLM_MEMORY_TOKEN=${JSON.stringify(tok)} `;
   const mcpJson = JSON.stringify({
     mcpServers: {
       llm_memory: {
@@ -216,7 +219,7 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
   }, null, 2);
   const hookSnippet = [
     zh ? `# 方式 A：通用 Prompt Hook 命令（从 stdin 读取 JSON {"prompt": "..."} 并输出记忆上下文，超时自动静默降级）` : `# Mode A: Universal Prompt Hook command (reads stdin JSON {"prompt": "..."} -> stdout memory context)`,
-    `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text')}`,
+    `${envPrefix}${_hookCmd(py, repo, origin, tok, 'text', { isWin })}`,
   ].join('\n');
 
   if (effMode === 'auto') return hookSnippet;

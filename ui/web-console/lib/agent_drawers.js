@@ -105,6 +105,16 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
       showToast(zh ? '请先点击「一键接入」或「保存并生成接入配置」签发密钥后再一键写入' : 'Issue a token first via Connect before auto-writing');
       return;
     }
+    if (ag.id === 'dsh' && ui.connectMode !== 'mcp') {
+      const badRole = ui.tokenMeta && ui.tokenMeta.role !== 'contributor';
+      const noHost = ui.tokenMeta && !ui.tokenMeta.allowDshHost;
+      if (badRole || noHost) {
+        autoPreviewBox.innerHTML = '';
+        autoPreviewBox.appendChild(el('div', { className: 'err', text: zh ? '当前密钥不是 DSH 宿主模式权限（需贡献者角色且开启宿主注入），请先点击「保存并生成接入配置」重新签发密钥后再一键写入。' : 'Current token lacks DSH host permissions (needs contributor + host mode). Click Apply & Generate Config first.' }));
+        autoConfirmBtn.classList.add('hidden');
+        return;
+      }
+    }
     if (ag.id !== 'dsh' && ui.connectMode === 'auto') {
       autoPreviewBox.innerHTML = '';
       autoPreviewBox.appendChild(el('div', { className: 'err', text: zh ? `${ag.label} 的一键自动写入仅写入标准 MCP 配置，请先将上方接入模式切换为「方式 B」或「方式 A+B」。` : `Auto-write for ${ag.label} installs MCP config; switch mode to MCP or A+B first.` }));
@@ -169,6 +179,7 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
     finally { autoBusy = false; }
   });
 
+  let syncViewCfgLabel = () => {};
   const configAcc = el('div', { className: `acc-wrap${ui.showConfig ? ' open' : ''}` }, [
     el('div', { className: 'acc-inner' }, [
       el('div', { className: 'hint-box', style: 'margin-top:10px;margin-bottom:0;' }, [
@@ -194,7 +205,7 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
               : null,
             ui.token ? el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '仅复制密钥' : 'Copy Token', onClick: () => copyText(ui.token) }) : null,
             el('button', { type: 'button', className: 'btn btn-sm btn-primary', text: t('common.copy'), onClick: () => copyText(curSnippet) }),
-            el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', onClick: () => { ui.showConfig = false; configAcc.classList.remove('open'); } }),
+            el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', onClick: () => { ui.showConfig = false; configAcc.classList.remove('open'); syncViewCfgLabel(); } }),
           ]),
         ]),
         autoPanelAcc,
@@ -262,13 +273,16 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   const viewCfgBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm btn-ghost',
-    text: ui.showConfig ? (zh ? '收起配置模板 ▴' : 'Hide Config ▴') : (zh ? '查看配置模板 ▾' : 'View Config ▾'),
     onClick: () => {
       ui.showConfig = !ui.showConfig;
       configAcc.classList.toggle('open', ui.showConfig);
-      viewCfgBtn.textContent = ui.showConfig ? (zh ? '收起配置模板 ▴' : 'Hide Config ▴') : (zh ? '查看配置模板 ▾' : 'View Config ▾');
+      syncViewCfgLabel();
     },
   });
+  syncViewCfgLabel = () => {
+    viewCfgBtn.textContent = ui.showConfig ? (zh ? '收起配置模板 ▴' : 'Hide Config ▴') : (zh ? '查看配置模板 ▾' : 'View Config ▾');
+  };
+  syncViewCfgLabel();
 
   const settingsAcc = el('div', { className: `acc-wrap${ui.showSettings ? ' open' : ''}` }, [
     el('div', { className: 'acc-inner' }, [

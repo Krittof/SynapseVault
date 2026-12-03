@@ -351,6 +351,10 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
       ctx.strokeStyle = hexToRgba(isLight ? '#0f172a' : '#e2e8f0', (isLight ? 0.62 : 0.75) * alpha);
       ctx.lineWidth = 1.25;
       ctx.stroke();
+    } else if (isLight && focused) {
+      ctx.strokeStyle = hexToRgba('#0f172a', 0.24 * alpha);
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
     }
 
     const showLabel = isHov || isSel

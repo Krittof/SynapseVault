@@ -210,7 +210,7 @@ def decide_conflict(
 
         src_d, dst_d = dict(srow), dict(trow)
         def_win, def_lose, _ = pick_default_conflict_winner(src_d, dst_d)
-        if dec == "adopt_default" or winner_id is None:
+        if winner_id is None:
             win_id, lose_id = int(def_win["id"]), int(def_lose["id"])
         elif winner_id == sid:
             win_id, lose_id = sid, tid
@@ -269,7 +269,8 @@ def resolve_all_conflicts_default(
     for c in pending:
         try:
             r = decide_conflict(
-                store, relations, c["relation_id"], decision="adopt_default",
+                store, relations, c["relation_id"],
+                decision="adopt_winner", winner_id=int(c["recommended_winner_id"]),
                 actor=actor, allowed_scopes=allowed_scopes, bound_machine=bound_machine,
             )
             resolved.append(r)

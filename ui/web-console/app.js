@@ -267,6 +267,7 @@ async function boot() {
     state.api.setToken(val);
     const ok = await refreshStatus();
     if (ok) {
+      state.issuedTokensByAgent = {};
       sessionStorage.setItem('llmmem.token', val);
       syncAuthDismissControls();
       renderActiveView();

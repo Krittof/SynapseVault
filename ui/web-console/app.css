@@ -405,12 +405,15 @@ canvas.graph-canvas {
 :root[data-theme="light"] .btn-accent-soft { background: rgba(2, 132, 199, 0.1); border-color: rgba(2, 132, 199, 0.36); color: #0369a1; }
 :root[data-theme="light"] .btn-accent-soft:hover { background: rgba(2, 132, 199, 0.18); }
 :root[data-theme="light"] .btn-danger { background: rgba(220, 38, 38, 0.08); border-color: rgba(220, 38, 38, 0.38); color: #dc2626; }
-:root[data-theme="light"] .btn-danger:hover { background: rgba(220, 38, 38, 0.15); }
+:root[data-theme="light"] .btn-danger:hover { background: rgba(220, 38, 38, 0.15); border-color: var(--danger); }
 :root[data-theme="light"] .btn-ghost { background: transparent; border-color: transparent; color: #334155; }
 :root[data-theme="light"] .btn-ghost:hover { background: rgba(15, 23, 42, 0.06); border-color: var(--border); color: #0f172a; }
 :root[data-theme="light"] input,
 :root[data-theme="light"] select,
 :root[data-theme="light"] textarea { background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.18); }
+:root[data-theme="light"] input:focus,
+:root[data-theme="light"] select:focus,
+:root[data-theme="light"] textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2); }
 :root[data-theme="light"] .switch-track { background: #cbd5e1; }
 :root[data-theme="light"] .switch-track::after { background: #ffffff; }
 :root[data-theme="light"] .agent-row { background: #ffffff; border-color: rgba(15, 23, 42, 0.12); }
@@ -474,12 +477,14 @@ canvas.graph-canvas {
 .tour-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; color: var(--text); }
 .tour-desc { font-size: 13px; line-height: 1.6; color: var(--muted); }
 .tour-dots { display: flex; gap: 6px; margin-top: 12px; align-items: center; }
+[data-tour] { scroll-margin-top: 76px; }
 .tour-dot {
   width: 8px; height: 8px; padding: 0; border-radius: 999px; border: 0;
   background: var(--border); cursor: pointer; transition: width 0.2s ease, background 0.2s ease;
 }
 :root[data-theme="light"] .tour-dot { background: rgba(15, 23, 42, 0.24); }
-.tour-dot.active { width: 22px; background: var(--accent); }
+.tour-dot.active,
+:root[data-theme="light"] .tour-dot.active { width: 22px; background: var(--accent); }
 
 @media (max-width: 1080px) {
   .graph-layout { grid-template-columns: 1fr; }

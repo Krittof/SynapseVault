@@ -48,15 +48,20 @@ export async function renderAgentsView(root, { refreshStatus }) {
   const rootsAcc = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [rootsBody])]);
 
   const getUi = (ag, activeToks) => {
+    const latest = activeToks[0];
+    if (!activeToks.length) {
+      delete state.issuedTokensByAgent[ag.id];
+    }
+    const cached = state.issuedTokensByAgent[ag.id];
     if (!agentUi.has(ag.id)) {
-      const latest = activeToks[0];
       const sc = latest?.allowed_scopes || ['*'];
       const isAll = sc.includes('*');
       agentUi.set(ag.id, {
         role: latest?.role || ag.defaultRole,
         allScopes: isAll,
         selectedScopes: new Set(isAll ? ['personal'] : sc),
-        token: state.issuedTokensByAgent[ag.id] || '',
+        token: cached ? cached.token : '',
+        tokenMeta: cached ? cached.meta : null,
         format: ag.format,
         connectMode: ag.defaultMode || 'both',
         showSettings: false,
@@ -66,6 +71,10 @@ export async function renderAgentsView(root, { refreshStatus }) {
         histFilter: '',
         pickedHist: new Set(),
       });
+    } else if (!activeToks.length) {
+      const existing = agentUi.get(ag.id);
+      existing.token = '';
+      existing.tokenMeta = null;
     }
     return agentUi.get(ag.id);
   };
@@ -171,9 +180,20 @@ export async function renderAgentsView(root, { refreshStatus }) {
       ];
 
       let liveCnt = 0;
+      let writtenCnt = 0;
       let pendingCnt = 0;
       let pausedCnt = 0;
       let unsetCnt = 0;
+      const renderSummaryPills = () => {
+        summaryPills.innerHTML = '';
+        summaryPills.append(el('span', { className: 'pill pill-ok', text: `${zh ? '已生效' : 'Live'}: ${liveCnt}` }));
+        if (writtenCnt > 0) summaryPills.appendChild(el('span', { className: 'pill pill-rec', text: `${zh ? '已写入待重启' : 'Written'}: ${writtenCnt}` }));
+        if (pendingCnt > 0) summaryPills.appendChild(el('span', { className: 'pill pill-warn', text: `${zh ? '待粘贴配置' : 'Awaiting Paste'}: ${pendingCnt}` }));
+        summaryPills.append(
+          el('span', { className: 'pill pill-danger', text: `${zh ? '已暂停' : 'Paused'}: ${pausedCnt}` }),
+          el('span', { className: 'pill', text: `${zh ? '未接入' : 'Not Connected'}: ${unsetCnt}` }),
+        );
+      };
 
       const setIncluded = async (clients, included) => {
         const patch = { clients: {} };
@@ -195,6 +215,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
         if (!hasCredential) unsetCnt += 1;
         else if (!isMounted) pausedCnt += 1;
         else if (isVerifiedLive) liveCnt += 1;
+        else if (isWrittenOnDisk) writtenCnt += 1;
         else pendingCnt += 1;
 
         const connectOrUpdate = async () => {
@@ -213,8 +234,10 @@ export async function renderAgentsView(root, { refreshStatus }) {
             });
             state.lastIssuedToken = issued.token;
             state.lastIssuedClient = ag.clients[0];
-            state.issuedTokensByAgent[ag.id] = issued.token;
+            const meta = { role: ui.role, allowDshHost: allowHost };
+            state.issuedTokensByAgent[ag.id] = { token: issued.token, meta };
             ui.token = issued.token;
+            ui.tokenMeta = meta;
             ui.showConfig = true;
             await copyText(issued.token);
             await refreshStatus();
@@ -269,11 +292,20 @@ export async function renderAgentsView(root, { refreshStatus }) {
             : (zh ? ag.descZh : ag.descEn);
         };
 
+        let curWrittenState = isWrittenOnDisk;
         const { settingsAcc, configAcc } = buildAgentSettingsAndConfig({
           ag, ui, workspaces, extraWorkspaces, zh, lang: state.lang,
           statusRuntime: state.status?.runtime, installInfo,
           onConnectOrUpdate: connectOrUpdate,
-          onInstallChanged: (installedNow, p) => syncLiveBadges(installedNow, p),
+          onInstallChanged: (installedNow, p) => {
+            if (hasCredential && isMounted && !isVerifiedLive && installedNow !== curWrittenState) {
+              curWrittenState = installedNow;
+              if (installedNow) { writtenCnt += 1; pendingCnt = Math.max(0, pendingCnt - 1); }
+              else { pendingCnt += 1; writtenCnt = Math.max(0, writtenCnt - 1); }
+              renderSummaryPills();
+            }
+            syncLiveBadges(installedNow, p);
+          },
         });
 
         const settingsToggleBtn = el('button', {
@@ -339,16 +371,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
         listWrap.appendChild(rowBox);
       }
 
-      summaryPills.append(
-        el('span', { className: 'pill pill-ok', text: `${zh ? '已生效' : 'Live'}: ${liveCnt}` }),
-      );
-      if (pendingCnt > 0) {
-        summaryPills.appendChild(el('span', { className: 'pill pill-warn', text: `${zh ? '待粘贴配置' : 'Awaiting Paste'}: ${pendingCnt}` }));
-      }
-      summaryPills.append(
-        el('span', { className: 'pill pill-danger', text: `${zh ? '已暂停' : 'Paused'}: ${pausedCnt}` }),
-        el('span', { className: 'pill', text: `${zh ? '未接入' : 'Not Connected'}: ${unsetCnt}` }),
-      );
+      renderSummaryPills();
     } catch (e) {
       listWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
@@ -396,7 +419,8 @@ export async function renderAgentsView(root, { refreshStatus }) {
             await state.api.request('PUT', '/v1/governance', { clients: { [name]: { included: true } } });
             const issued = await state.api.request('POST', '/v1/tokens', { role: 'contributor', client_name: name, machine: 'local', allowed_scopes: ['*'] });
             customIn.value = '';
-            agentUi.set(name, { role: 'contributor', allScopes: true, selectedScopes: new Set(['personal']), token: issued.token, format: 'json', connectMode: 'both', showSettings: false, showConfig: true, selectAllHist: false, showHist: false, histFilter: '', pickedHist: new Set() });
+            state.issuedTokensByAgent[name] = { token: issued.token, meta: { role: 'contributor', allowDshHost: false } };
+            agentUi.set(name, { role: 'contributor', allScopes: true, selectedScopes: new Set(['personal']), token: issued.token, tokenMeta: { role: 'contributor', allowDshHost: false }, format: 'json', connectMode: 'both', showSettings: false, showConfig: true, selectAllHist: false, showHist: false, histFilter: '', pickedHist: new Set() });
             await copyText(issued.token);
             await refreshStatus();
             await loadAgents();
