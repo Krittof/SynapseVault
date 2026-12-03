@@ -388,7 +388,17 @@ canvas.graph-canvas {
 }
 :root[data-theme="light"] .btn { background: #ffffff; color: #0f172a; border-color: rgba(15, 23, 42, 0.16); }
 :root[data-theme="light"] .btn:hover { background: #f1f5f9; border-color: var(--accent); }
-:root[data-theme="light"] .btn-primary { color: #ffffff; border-color: #0284c7; }
+:root[data-theme="light"] .btn-primary {
+  background: linear-gradient(135deg, #0284c7, #4f46e5);
+  color: #ffffff;
+  border-color: #0284c7;
+  box-shadow: 0 3px 12px rgba(2, 132, 199, 0.28);
+}
+:root[data-theme="light"] .btn-primary:hover {
+  background: linear-gradient(135deg, #0369a1, #4338ca);
+  border-color: #0369a1;
+  color: #ffffff;
+}
 :root[data-theme="light"] .btn-accent-soft { background: rgba(2, 132, 199, 0.1); border-color: rgba(2, 132, 199, 0.36); color: #0369a1; }
 :root[data-theme="light"] .btn-accent-soft:hover { background: rgba(2, 132, 199, 0.18); }
 :root[data-theme="light"] .btn-danger { background: rgba(220, 38, 38, 0.08); border-color: rgba(220, 38, 38, 0.38); color: #dc2626; }

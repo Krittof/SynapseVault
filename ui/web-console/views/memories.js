@@ -324,17 +324,19 @@ export async function renderMemoriesView(root, { refreshStatus }) {
       const prev = moduleSel.value;
       moduleSel.innerHTML = '';
       moduleSel.appendChild(el('option', { value: '*', text: zh ? '全部模块（按时间倒序）' : 'All Modules (Chronological)' }));
-      const coreCnt = Number(m.core?.active_count || 0);
-      const coreLbl = zh ? `🧠 核心常驻记忆 (${coreCnt})` : `🧠 Core Global (${coreCnt})`;
+      const coreCnt = Number(m.core?.active ?? 0);
+      const coreLbl = zh ? `🧠 ${m.core?.display_name || '核心常驻记忆'} (${coreCnt})` : `🧠 ${m.core?.display_name || 'Core Global'} (${coreCnt})`;
       moduleLabelMap.set('personal', coreLbl);
       moduleSel.appendChild(el('option', { value: 'personal', text: coreLbl }));
       for (const e of (m.envs || [])) {
-        const lbl = `🖥 ${e.display_name || e.name} (${e.active_count || 0})`;
+        const title = e.display_name || (zh ? `本机环境 (${e.name.slice(4)})` : `Env (${e.name.slice(4)})`);
+        const lbl = `🖥 ${title} (${Number(e.active ?? 0)})`;
         moduleLabelMap.set(e.name, lbl);
         moduleSel.appendChild(el('option', { value: e.name, text: lbl }));
       }
-      for (const p of (m.projects || [])) {
-        const lbl = `📦 ${p.display_name || p.name} (${p.active_count || 0})`;
+      for (const p of (m.scopes || [])) {
+        const title = p.display_name || (p.name.startsWith('project:') ? p.name.slice(8) : p.name);
+        const lbl = `📦 ${title} (${Number(p.active ?? 0)})`;
         moduleLabelMap.set(p.name, lbl);
         moduleSel.appendChild(el('option', { value: p.name, text: lbl }));
       }
