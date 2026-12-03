@@ -222,11 +222,19 @@ export function buildAgentHistorySection({ ag, ui, agSessions, zh, onImport }) {
           syncControls();
         },
       });
-      const wsTag = s.workspace ? `${zh ? '工作区' : 'Workspace'}: ${s.workspace}` : (zh ? '个人通用' : 'Personal');
+        const wsTag = s.workspace ? `${zh ? '工作区' : 'Workspace'}: ${s.workspace}` : (zh ? '个人通用' : 'Personal');
+      const statusBadge = s.imported
+        ? (s.has_new_turns
+          ? el('span', { className: 'pill pill-warn', style: 'font-size:11px;', text: zh ? `🔄 有新发言 (+${Math.max(1, (s.user_turns || 0) - (s.imported_turns || 0))})` : `🔄 +${Math.max(1, (s.user_turns || 0) - (s.imported_turns || 0))} new` })
+          : el('span', { className: 'pill pill-ok', style: 'font-size:11px;', title: s.imported_at ? `${zh ? '导入于' : 'Imported'}: ${s.imported_at}` : '', text: zh ? '✓ 已导入' : '✓ Imported' }))
+        : el('span', { className: 'pill', style: 'font-size:11px;', text: zh ? '未导入' : 'New' });
       innerList.appendChild(el('label', { className: 'row', style: 'padding:6px 8px;border-bottom:1px solid var(--border);cursor:pointer;' }, [
         cb,
-        el('div', { style: 'min-width:0;' }, [
-          el('div', { text: s.title, style: 'font-size:13px;' }),
+        el('div', { style: 'min-width:0;flex:1;' }, [
+          el('div', { className: 'row', style: 'gap:6px;' }, [
+            el('span', { text: s.title, style: 'font-size:13px;' }),
+            statusBadge,
+          ]),
           el('div', { className: 'muted', text: `${wsTag} · ${s.user_turns} ${zh ? '条发言' : 'turns'} · ${s.updated_at}` }),
         ]),
       ]));
@@ -248,6 +256,17 @@ export function buildAgentHistorySection({ ag, ui, agSessions, zh, onImport }) {
   if (ui.showHist && !ui.selectAllHist) renderInner();
   syncControls();
 
+  const importedCnt = agSessions.filter((s) => s.imported).length;
+  const newTurnsCnt = agSessions.filter((s) => s.has_new_turns).length;
+  const importSummaryPill = importedCnt > 0
+    ? el('span', {
+        className: newTurnsCnt > 0 ? 'pill pill-warn' : 'pill pill-ok',
+        text: newTurnsCnt > 0
+          ? (zh ? `🔄 已导入 ${importedCnt}/${agSessions.length}（${newTurnsCnt} 个有新增）` : `🔄 Imported ${importedCnt}/${agSessions.length} (${newTurnsCnt} updated)`)
+          : (zh ? `✓ 已导入 ${importedCnt}/${agSessions.length}` : `✓ Imported ${importedCnt}/${agSessions.length}`),
+      })
+    : el('span', { className: 'pill', text: zh ? '尚未导入' : 'Not imported' });
+
   const histBar = el('div', {
     className: 'row-between',
     style: 'margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);',
@@ -257,6 +276,7 @@ export function buildAgentHistorySection({ ag, ui, agSessions, zh, onImport }) {
         allHistChk,
         el('span', { text: zh ? `全部历史会话（${agSessions.length} 个）` : `All History (${agSessions.length})` }),
       ]),
+      importSummaryPill,
       helpIcon('histSessions'),
       pickBtn,
       allBadge,

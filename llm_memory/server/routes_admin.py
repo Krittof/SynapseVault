@@ -299,6 +299,23 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
             limit=lim,
             include_roots=True,
         )
+        imported_map: dict[str, tuple[int, str]] = {}
+        with store.db.read() as conn:
+            for r in conn.execute("SELECT session_id, last_seq, updated_at FROM source_sessions").fetchall():
+                imported_map[str(r["session_id"])] = (int(r["last_seq"] or 0), str(r["updated_at"] or ""))
+        for sess in sessions:
+            key = str(sess.get("key") or "")
+            if key in imported_map:
+                imp_seq, imp_at = imported_map[key]
+                sess["imported"] = True
+                sess["imported_turns"] = imp_seq
+                sess["imported_at"] = imp_at
+                sess["has_new_turns"] = int(sess.get("user_turns") or 0) > imp_seq
+            else:
+                sess["imported"] = False
+                sess["imported_turns"] = 0
+                sess["imported_at"] = ""
+                sess["has_new_turns"] = False
         return 200, {
             "ok": True,
             "data": {

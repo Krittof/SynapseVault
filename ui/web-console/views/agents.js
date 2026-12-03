@@ -167,7 +167,8 @@ export async function renderAgentsView(root, { refreshStatus }) {
         })),
       ];
 
-      let activeCnt = 0;
+      let liveCnt = 0;
+      let pendingCnt = 0;
       let pausedCnt = 0;
       let unsetCnt = 0;
 
@@ -181,12 +182,15 @@ export async function renderAgentsView(root, { refreshStatus }) {
         const activeToks = allTokens.filter((tk) => tk.active && ag.clients.includes(tk.client_name));
         const hasCredential = activeToks.length > 0;
         const isMounted = ag.clients.every((c) => (polClients[c]?.included) !== false);
+        const usedTok = activeToks.find((tk) => Boolean(tk.last_used_at));
+        const isVerifiedLive = Boolean(usedTok);
         const ui = getUi(ag, activeToks);
         const agSessions = sessionsByAgent.get(ag.id) || [];
 
         if (!hasCredential) unsetCnt += 1;
-        else if (isMounted) activeCnt += 1;
-        else pausedCnt += 1;
+        else if (!isMounted) pausedCnt += 1;
+        else if (isVerifiedLive) liveCnt += 1;
+        else pendingCnt += 1;
 
         const connectOrUpdate = async () => {
           const chosen = ui.allScopes ? ['*'] : Array.from(ui.selectedScopes);
@@ -223,6 +227,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
             ui.selectAllHist = false;
             ui.pickedHist.clear();
             ui.showHist = false;
+            await scanLocalSessions(true);
             await refreshStatus();
             await loadAgents();
           } catch (e) { showToast(friendlyError(e)); }
@@ -267,18 +272,23 @@ export async function renderAgentsView(root, { refreshStatus }) {
               } catch (e) { chk.checked = !chk.checked; showToast(friendlyError(e)); }
             },
           });
+          const statusPill = !isMounted
+            ? el('span', { className: 'pill pill-danger', text: zh ? '已暂停' : 'Paused' })
+            : isVerifiedLive
+              ? el('span', { className: 'pill pill-ok', title: `${zh ? '最近通信' : 'Last seen'}: ${usedTok.last_used_at}`, text: zh ? '● 已生效' : '● Live' })
+              : el('span', { className: 'pill pill-warn', title: zh ? '仅生成了密钥，尚未收到该 Agent 发来的首次请求，请复制下方配置粘贴到对应软件并重启' : 'Token issued; awaiting first request after pasting config', text: zh ? '⏳ 待粘贴生效' : '⏳ Awaiting Config' });
           rightControls.append(
             el('label', { className: 'switch' }, [
               chk,
               el('span', { className: 'switch-track' }),
-              el('span', { className: isMounted ? 'pill pill-ok' : 'pill pill-danger', text: isMounted ? (zh ? '已接入' : 'Active') : (zh ? '已暂停' : 'Paused') }),
+              statusPill,
             ]),
             settingsToggleBtn,
           );
         }
 
         const subInfo = hasCredential
-          ? `${roleShort(activeToks[0].role, zh)} · ${scopesSummary(activeToks[0].allowed_scopes, wsByScope, zh)}`
+          ? `${roleShort(activeToks[0].role, zh)} · ${scopesSummary(activeToks[0].allowed_scopes, wsByScope, zh)} · ${isVerifiedLive ? (zh ? `最近通信 ${usedTok.last_used_at}` : `Last seen ${usedTok.last_used_at}`) : (zh ? '密钥已签发，粘贴配置到该软件并重启后自动变为「已生效」' : 'Token issued — paste config into agent & restart to activate')}`
           : (zh ? ag.descZh : ag.descEn);
 
         const rowBox = el('div', { className: `agent-row${hasCredential && !isMounted ? ' unmounted' : ''}` }, [
@@ -299,7 +309,8 @@ export async function renderAgentsView(root, { refreshStatus }) {
       }
 
       summaryPills.append(
-        el('span', { className: 'pill pill-ok', text: `${zh ? '已接入' : 'Active'}: ${activeCnt}` }),
+        el('span', { className: 'pill pill-ok', text: `${zh ? '已生效' : 'Live'}: ${liveCnt}` }),
+        pendingCnt > 0 ? el('span', { className: 'pill pill-warn', text: `${zh ? '待粘贴配置' : 'Awaiting Paste'}: ${pendingCnt}` }) : null,
         el('span', { className: 'pill pill-danger', text: `${zh ? '已暂停' : 'Paused'}: ${pausedCnt}` }),
         el('span', { className: 'pill', text: `${zh ? '未接入' : 'Not Connected'}: ${unsetCnt}` }),
       );

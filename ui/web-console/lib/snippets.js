@@ -59,16 +59,19 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
 
   // 1) DeepSeek Harness (dsh) -> cordis.patch.yml
   if (agentId === 'dsh') {
+    const adapterDir = (runtime && runtime.repo_root)
+      ? `${String(runtime.repo_root).replace(/\\/g, '/').replace(/\/+$/, '')}/adapter`
+      : '<PATH_TO_ADAPTER>';
     const hostBlock = [
-      zh ? `    # 方式 A：宿主级每轮全自动注入 + 自动上报（替换 <PATH_TO_ADAPTER> 为本地 adapter 目录）` : `    # Mode A: Native Host Auto-Inject + Capture`,
+      zh ? `    # 方式 A：宿主级每轮全自动注入 + 自动上报` : `    # Mode A: Native Host Auto-Inject + Capture`,
       `    - id: dsh-memory-recall`,
-      `      name: '<PATH_TO_ADAPTER>/host-recall.mjs'`,
+      `      name: '${adapterDir}/host-recall.mjs'`,
       `      config:`,
       `        origin: '${origin}'`,
       `        token: '${tok}'`,
       `        client: 'gui' # CLI 环境可改为 'cli'`,
       `    - id: dsh-memory-capture`,
-      `      name: '<PATH_TO_ADAPTER>/index.mjs'`,
+      `      name: '${adapterDir}/index.mjs'`,
       `      config:`,
       `        origin: '${origin}'`,
       `        token: '${tok}'`,
