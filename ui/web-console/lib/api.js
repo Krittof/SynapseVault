@@ -77,6 +77,11 @@ export function friendlyError(err) {
   if (msg.includes('llama_server and model_path are required')) {
     return zh ? '请先填写本机 llama-server 可执行文件路径与 GGUF 模型路径。' : msg;
   }
+  if (msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg.includes('Load failed')) {
+    return zh
+      ? '无法连接到本地记忆库服务（守护进程已停止或尚未启动）。请先启动 SynapseVault 服务后刷新页面。'
+      : 'Cannot reach local SynapseVault daemon (stopped or not started). Start the daemon and refresh.';
+  }
   if (msg.includes('llm_url is required') || msg.includes('llm_url must be configured')) {
     return zh ? '请先填写云端/本地整理模型的 Chat Completions API 地址（例如 https://api.deepseek.com/v1/chat/completions）。' : msg;
   }
@@ -165,4 +170,66 @@ export async function copyText(text) {
   } catch {
     showToast(t('common.copyFailed'));
   }
+}
+
+let activeMenuEl = null;
+let activeMenuAnchor = null;
+
+export function closeActionMenu() {
+  if (activeMenuEl) {
+    activeMenuEl.remove();
+    activeMenuEl = null;
+  }
+  activeMenuAnchor = null;
+}
+
+document.addEventListener('click', (ev) => {
+  if (activeMenuEl && !activeMenuEl.contains(ev.target) && ev.target !== activeMenuAnchor) {
+    closeActionMenu();
+  }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') closeActionMenu();
+});
+window.addEventListener('scroll', closeActionMenu, true);
+
+export function openActionMenu(anchorBtn, items) {
+  if (activeMenuAnchor === anchorBtn) {
+    closeActionMenu();
+    return;
+  }
+  closeActionMenu();
+  const menu = el('div', { className: 'action-menu', role: 'menu' });
+  for (const it of items || []) {
+    if (!it) continue;
+    if (it.divider) {
+      menu.appendChild(el('div', { className: 'action-menu-divider' }));
+      continue;
+    }
+    const row = el('button', {
+      type: 'button',
+      role: 'menuitem',
+      className: `action-menu-item${it.danger ? ' action-menu-danger' : ''}`,
+      onClick: (ev) => {
+        ev.stopPropagation();
+        closeActionMenu();
+        if (typeof it.onClick === 'function') it.onClick();
+      },
+    }, [
+      el('span', { text: it.label }),
+      it.sub ? el('span', { className: 'action-menu-sub', text: it.sub }) : null,
+    ]);
+    menu.appendChild(row);
+  }
+  document.body.appendChild(menu);
+  const rect = anchorBtn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 200;
+  const mh = menu.offsetHeight || 200;
+  const left = Math.max(10, Math.min(window.innerWidth - mw - 10, rect.right - mw));
+  const fitsBelow = rect.bottom + 6 + mh <= window.innerHeight - 10;
+  const top = fitsBelow ? rect.bottom + 6 : Math.max(10, rect.top - mh - 6);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+  activeMenuEl = menu;
+  activeMenuAnchor = anchorBtn;
 }

@@ -140,6 +140,25 @@ html, body {
 .btn-danger:hover { background: rgba(248, 113, 113, 0.24); border-color: var(--danger); }
 .btn-ghost { background: transparent; border-color: transparent; }
 .btn-ghost:hover { background: rgba(148, 163, 184, 0.12); border-color: var(--border); }
+.btn-more {
+  min-width: 34px; height: 30px; padding: 0 8px; font-size: 16px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; letter-spacing: 1px;
+}
+.action-menu {
+  position: fixed; z-index: 95; min-width: 196px; max-width: 260px; padding: 6px;
+  background: #131d2f; border: 1px solid rgba(56, 189, 248, 0.36); border-radius: 10px;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.62); display: flex; flex-direction: column; gap: 2px;
+}
+.action-menu-item {
+  width: 100%; border: 0; background: transparent; color: var(--text); text-align: left;
+  padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px;
+  display: flex; flex-direction: column; gap: 1px; transition: background 0.12s;
+}
+.action-menu-item:hover { background: rgba(56, 189, 248, 0.14); }
+.action-menu-sub { font-size: 11px; color: var(--muted); }
+.action-menu-divider { height: 1px; background: var(--border); margin: 4px 6px; }
+.action-menu-danger { color: var(--danger); }
+.action-menu-danger:hover { background: rgba(248, 113, 113, 0.14); }
 
 .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
 input, select, textarea {

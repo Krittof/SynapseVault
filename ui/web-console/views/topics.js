@@ -2,7 +2,7 @@
  * View 2: Modular Memory Packs (Core `personal` vs Project Scopes & Topic Packs)
  * + Dynamic Topic Views & One-Click Conflict Resolution (/v1/modules & /v1/topics).
  */
-import { el, friendlyError, helpIcon, showToast, state, t } from '../lib/api.js';
+import { closeDialog, el, friendlyError, helpIcon, openActionMenu, openDialog, showToast, state, t } from '../lib/api.js';
 
 function authBadge(auth, zh) {
   const a = auth || 'agent_inferred';
@@ -48,41 +48,81 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
         } catch (e) { showToast(friendlyError(e)); }
       };
 
+      const openRenameModal = (pack) => {
+        const target = pack.module_type === 'topic' ? { topic: pack.name } : { scope: pack.name };
+        const nameIn = el('input', { type: 'text', value: pack.display_name || '', placeholder: zh ? '例如：Acme 客户结算系统 / 突触记忆库' : 'e.g. Acme Billing App' });
+        const noteIn = el('input', { type: 'text', value: pack.note || '', placeholder: zh ? '简短备注说明（可选）' : 'Short description (optional)' });
+        openDialog(zh ? `✎ 命名与备注 · ${pack.name}` : `✎ Rename Module · ${pack.name}`, [
+          el('p', { className: 'muted', style: 'margin-top:0;', text: zh ? '给项目或专题起一个一眼能认出的显示名（原技术标识不变，图谱胶囊与模块页将同步展示）。' : 'Set a friendly display name for this pack (keeps underlying scope/topic unchanged).' }),
+          el('label', { className: 'field' }, [zh ? '显示名称 (display_name)' : 'Display Name', nameIn]),
+          el('label', { className: 'field' }, [zh ? '备注说明 (note)' : 'Note', noteIn]),
+          el('div', { className: 'row-end' }, [
+            el('button', { type: 'button', className: 'btn', text: t('common.cancel'), onClick: () => closeDialog() }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-primary',
+              text: t('common.save'),
+              onClick: async () => {
+                await runAction({ action: 'rename', ...target, display_name: nameIn.value.trim(), reason: noteIn.value.trim() });
+                closeDialog();
+              },
+            }),
+          ]),
+        ]);
+      };
+
+      const defaultTitle = (pack, isCore) => {
+        if (pack.display_name) return pack.display_name;
+        if (isCore) return zh ? '核心常驻记忆' : 'Core Memory';
+        if (pack.module_type === 'env') return zh ? `本机环境 (${pack.name.slice(4)})` : `Machine Env (${pack.name.slice(4)})`;
+        if (pack.module_type === 'topic') return `#${pack.name}`;
+        return pack.name.startsWith('project:') ? pack.name.slice(8) : pack.name;
+      };
+
       const renderPackRow = (pack, isCore = false) => {
         const target = pack.module_type === 'topic' ? { topic: pack.name } : { scope: pack.name };
-        const btns = el('div', { className: 'row' });
+        const btns = el('div', { className: 'row', style: 'justify-content:flex-end;flex-wrap:nowrap;' });
         btns.appendChild(el('button', {
           className: `btn btn-sm ${pack.mounted ? '' : 'btn-primary'}`,
           text: pack.mounted ? (zh ? '解除挂载' : 'Unmount') : (zh ? '重新挂载' : 'Remount'),
           onClick: () => runAction({ action: pack.mounted ? 'unmount' : 'remount', ...target }),
         }));
-        if (pack.active > 0) {
-          btns.appendChild(el('button', {
-            className: 'btn btn-sm',
-            text: zh ? '批量归档' : 'Archive',
-            onClick: () => runAction(
-              { action: 'suppress', ...target },
-              zh ? `确认暂停「${pack.name}」下的全部活跃记忆（不删数据，随时可恢复）？` : `Soft-archive all active memories in "${pack.name}"?`,
-            ),
-          }));
-        }
-        if (pack.suppressed > 0) {
-          btns.appendChild(el('button', {
-            className: 'btn btn-sm',
-            text: zh ? '批量恢复' : 'Restore',
-            onClick: () => runAction({ action: 'restore', ...target }),
-          }));
-        }
-        if (!isCore && pack.total > 0) {
-          btns.appendChild(el('button', {
-            className: 'btn btn-sm btn-danger',
-            text: zh ? '删除模块' : 'Forget Pack',
-            onClick: () => runAction(
-              { action: 'forget', ...target, reason: 'module_forget_webui' },
-              zh ? `永久遗忘「${pack.name}」下的 ${pack.total} 条记忆并写入防复活墓碑？（不可撤销）` : `Permanently forget ${pack.total} memories in "${pack.name}" with tombstones?`,
-            ),
-          }));
-        }
+        const moreBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-sm btn-more',
+          text: '⋯',
+          title: zh ? '更多模块操作' : 'More module actions',
+        });
+        moreBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openActionMenu(moreBtn, [
+            { label: zh ? '✎ 命名 / 备注' : '✎ Rename / Note', onClick: () => openRenameModal(pack) },
+            pack.active > 0
+              ? {
+                  label: zh ? '📦 批量归档（暂停注入）' : '📦 Archive Active',
+                  onClick: () => runAction(
+                    { action: 'suppress', ...target },
+                    zh ? `确认暂停「${defaultTitle(pack, isCore)}」下的全部活跃记忆（不删数据，随时可恢复）？` : `Soft-archive all active memories in "${pack.name}"?`,
+                  ),
+                }
+              : null,
+            pack.suppressed > 0
+              ? { label: zh ? '▶ 批量恢复归档' : '▶ Restore Archived', onClick: () => runAction({ action: 'restore', ...target }) }
+              : null,
+            !isCore && pack.total > 0 ? { divider: true } : null,
+            !isCore && pack.total > 0
+              ? {
+                  label: zh ? '🗑 永久删除模块' : '🗑 Forget Pack',
+                  danger: true,
+                  onClick: () => runAction(
+                    { action: 'forget', ...target, reason: 'module_forget_webui' },
+                    zh ? `永久遗忘「${defaultTitle(pack, isCore)} (${pack.name})」下的 ${pack.total} 条记忆并写入防复活墓碑？（不可撤销）` : `Permanently forget ${pack.total} memories in "${pack.name}" with tombstones?`,
+                  ),
+                }
+              : null,
+          ]);
+        });
+        btns.appendChild(moreBtn);
         const badge = isCore
           ? el('span', { className: 'pill pill-ok', text: zh ? '🧠 核心常驻' : '🧠 CORE' })
           : pack.module_type === 'env'
@@ -97,9 +137,20 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
         const stats = zh
           ? `${pack.active} 活跃 · ${pack.suppressed} 归档 · ${pack.pinned} 红线 · ${pack.human_verified} 人工确认`
           : `${pack.active} active · ${pack.suppressed} archived · ${pack.pinned} pinned · ${pack.human_verified} human`;
-        const iconPrefix = pack.module_type === 'topic' ? '#' : pack.module_type === 'env' ? '🖥 ' : isCore ? '🧠 ' : '📦 ';
+        const iconPrefix = pack.module_type === 'topic' ? '🏷 ' : pack.module_type === 'env' ? '🖥 ' : isCore ? '🧠 ' : '📦 ';
+        const subParts = [];
+        if (pack.workspace_path) subParts.push(`📂 ${pack.workspace_path}`);
+        if (pack.note) subParts.push(pack.note);
+        else if (pack.sample_excerpt) subParts.push(`“${pack.sample_excerpt}${pack.sample_excerpt.length >= 80 ? '…' : ''}”`);
         return el('tr', {}, [
-          el('td', {}, [el('strong', { text: `${iconPrefix}${pack.name}` }), ' ', badge]),
+          el('td', {}, [
+            el('div', { className: 'row', style: 'gap:6px;' }, [
+              el('strong', { text: `${iconPrefix}${defaultTitle(pack, isCore)}` }),
+              el('span', { className: 'muted', text: pack.module_type === 'topic' ? '' : pack.name }),
+              badge,
+            ]),
+            subParts.length ? el('div', { className: 'muted', style: 'margin-top:3px;', text: subParts.join(' · ') }) : null,
+          ]),
           el('td', { className: 'muted', text: stats }),
           el('td', {}, btns),
         ]);

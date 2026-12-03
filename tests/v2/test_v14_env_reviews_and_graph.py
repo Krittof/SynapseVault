@@ -83,10 +83,14 @@ class TestV14EnvReviewsAndGraph(unittest.TestCase):
         )
         self.assertNotIn(m_local_env["id"], [r["id"] for r in res_rbac["results"]])
 
-        # Modular packs list envs separately & unmount immediately hides env:dev-box-01
+        # Modular packs list envs separately, support friendly rename + excerpt, & unmount hides env:dev-box-01
+        apply_module_action(self.store, action="rename", scope="project:acme", display_name="Acme 客户结算系统", reason="财务核心仓库")
         mods = list_memory_modules(self.store)
         env_names = [e["name"] for e in mods["envs"]]
         self.assertIn("env:dev-box-01", env_names)
+        acme_pack = next(s for s in mods["scopes"] if s["name"] == "project:acme")
+        self.assertEqual(acme_pack["display_name"], "Acme 客户结算系统")
+        self.assertTrue(len(acme_pack["sample_excerpt"]) > 0)
         apply_module_action(self.store, action="unmount", scope="env:dev-box-01")
         res_unm = self.ret.search("GitHub API proxy", scope="project:acme", trace_machine="Dev-Box_01", limit=10)
         self.assertNotIn(m_local_env["id"], [r["id"] for r in res_unm["results"]])

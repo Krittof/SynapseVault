@@ -3,7 +3,7 @@
  * in-place Reclassify/Move, one-click Promote to Global, Multi-Select Two-Phase Bulk Remediation
  * with dry_run preview & Batch Rollback, Revisions modal, suppress/restore, forget).
  */
-import { closeDialog, el, friendlyError, helpIcon, openDialog, showToast, state, t } from '../lib/api.js';
+import { closeDialog, el, friendlyError, helpIcon, openActionMenu, openDialog, showToast, state, t } from '../lib/api.js';
 
 const AUTHORITIES = ['human_verified', 'code_observed', 'doc_extracted', 'agent_inferred'];
 const KINDS = ['episode', 'user_profile', 'transient', 'persona'];
@@ -351,50 +351,62 @@ export async function renderMemoriesView(root, { refreshStatus }) {
             renderBulkBar();
           },
         });
-        const actions = el('div', { className: 'row' });
-        actions.appendChild(el('button', {
-          className: `btn btn-sm ${m.pinned ? 'btn-primary' : ''}`,
-          text: m.pinned ? (zh ? '📌 取消红线' : '📌 Unpin') : (zh ? '📌 设红线' : '📌 Pin'),
-          onClick: async () => {
-            try {
-              await state.api.request('POST', `/v1/memories/${m.id}/pin`, { pinned: !m.pinned });
-              await refreshStatus();
-              await loadList();
-            } catch (e) { showToast(friendlyError(e)); }
-          },
-        }));
-        if (m.scope && m.scope !== 'personal') {
-          actions.appendChild(el('button', {
-            className: 'btn btn-sm',
-            text: zh ? '⬆ 晋升全局' : '⬆ Promote',
-            onClick: () => openPromoteModal(m, loadList),
-          }));
-        }
-        actions.appendChild(el('button', { className: 'btn btn-sm btn-primary', text: t('common.edit'), onClick: () => openEditModal(m, loadList) }));
-        actions.appendChild(el('button', {
-          className: 'btn btn-sm',
-          text: m.suppressed ? t('common.restore') : t('common.suppress'),
-          onClick: async () => {
-            try {
-              await state.api.request('POST', `/v1/memories/${m.id}/${m.suppressed ? 'restore' : 'suppress'}`, {});
-              await refreshStatus();
-              await loadList();
-            } catch (e) { showToast(friendlyError(e)); }
-          },
-        }));
-        actions.appendChild(el('button', { className: 'btn btn-sm', text: t('common.revisions'), onClick: () => openRevisionsModal(m) }));
-        actions.appendChild(el('button', {
-          className: 'btn btn-sm btn-danger',
-          text: t('common.forget'),
-          onClick: async () => {
-            if (!confirm(t('memories.forgetConfirm').replace('{id}', String(m.id)))) return;
-            try {
-              await state.api.request('POST', `/v1/memories/${m.id}/forget`, { reason: 'webui' });
-              await refreshStatus();
-              await loadList();
-            } catch (e) { showToast(friendlyError(e)); }
-          },
-        }));
+        const moreBtn = el('button', {
+          type: 'button',
+          className: 'btn btn-sm btn-more',
+          text: '⋯',
+          title: zh ? '更多操作' : 'More actions',
+          'aria-label': zh ? '更多操作' : 'More actions',
+        });
+        moreBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          openActionMenu(moreBtn, [
+            { label: `✏ ${t('common.edit')}`, onClick: () => openEditModal(m, loadList) },
+            {
+              label: m.pinned ? (zh ? '📌 取消红线' : '📌 Unpin') : (zh ? '📌 设红线' : '📌 Pin Guardrail'),
+              sub: zh ? '每轮强制带入，豁免时间衰减' : 'Always injected, exempt from decay',
+              onClick: async () => {
+                try {
+                  await state.api.request('POST', `/v1/memories/${m.id}/pin`, { pinned: !m.pinned });
+                  await refreshStatus();
+                  await loadList();
+                } catch (e) { showToast(friendlyError(e)); }
+              },
+            },
+            m.scope && m.scope !== 'personal'
+              ? {
+                  label: zh ? '⬆ 晋升为全局记忆' : '⬆ Promote to Global',
+                  sub: zh ? '剥离项目细节后写入 personal' : 'Scrub specifics into personal',
+                  onClick: () => openPromoteModal(m, loadList),
+                }
+              : null,
+            {
+              label: m.suppressed ? `▶ ${t('common.restore')}` : `⏸ ${t('common.suppress')}`,
+              onClick: async () => {
+                try {
+                  await state.api.request('POST', `/v1/memories/${m.id}/${m.suppressed ? 'restore' : 'suppress'}`, {});
+                  await refreshStatus();
+                  await loadList();
+                } catch (e) { showToast(friendlyError(e)); }
+              },
+            },
+            { label: `🕘 ${t('common.revisions')}`, onClick: () => openRevisionsModal(m) },
+            { divider: true },
+            {
+              label: `🗑 ${t('common.forget')}`,
+              danger: true,
+              onClick: async () => {
+                if (!confirm(t('memories.forgetConfirm').replace('{id}', String(m.id)))) return;
+                try {
+                  await state.api.request('POST', `/v1/memories/${m.id}/forget`, { reason: 'webui' });
+                  await refreshStatus();
+                  await loadList();
+                } catch (e) { showToast(friendlyError(e)); }
+              },
+            },
+          ]);
+        });
+        const actions = el('div', { style: 'text-align:right;' }, moreBtn);
 
         const pills = [];
         if (m.pinned) pills.push(el('span', { className: 'pill pill-ok', text: zh ? '📌 红线' : '📌 PINNED', style: 'margin-left:4px;' }));
@@ -416,7 +428,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
         ]));
       }
       tbl.appendChild(tbody);
-      listWrap.appendChild(tbl);
+      listWrap.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) { listWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) })); }
   };
 

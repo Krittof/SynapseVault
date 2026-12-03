@@ -315,6 +315,7 @@ TOOLS: list[dict[str, Any]] = [
                 "action": {"type": "string", "enum": ["list", *MODULE_ACTIONS], "default": "list"},
                 "scope": {"type": "string"},
                 "topic": {"type": "string"},
+                "display_name": {"type": "string", "maxLength": 80},
                 "reason": {"type": "string", "maxLength": 240, "default": ""},
             },
             "additionalProperties": False,

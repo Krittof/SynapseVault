@@ -211,8 +211,11 @@ def project_graph_3d(
         sc = str(n["scope"] or "personal")
         tp = str(n["topic"] or "")
         mounted = is_scope_included(gov, sc) and (is_topic_included(gov, tp) if tp else True)
+        sc_rule = (gov.get("scopes") or {}).get(sc) or {}
         points.append({
-            "id": n["id"], "scope": sc, "scope_kind": classify_scope_kind(sc), "kind": n["kind"],
+            "id": n["id"], "scope": sc, "scope_kind": classify_scope_kind(sc),
+            "scope_display_name": str(sc_rule.get("display_name") or ""),
+            "kind": n["kind"],
             "topic": tp or "uncategorized", "content": n["content"], "excerpt": n["content"][:140],
             "search_terms": n["search_terms"], "machine": n["machine"], "source_client": n["source_client"],
             "source_authority": n.get("source_authority") or "agent_inferred",

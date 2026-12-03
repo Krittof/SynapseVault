@@ -31,7 +31,7 @@ from .store import (
     validate_source_authority,
 )
 
-MODULE_ACTIONS = ("unmount", "remount", "suppress", "restore", "forget")
+MODULE_ACTIONS = ("unmount", "remount", "suppress", "restore", "forget", "rename")
 
 
 def reclassify_memory(
@@ -206,6 +206,14 @@ def list_memory_modules(
         for tp_name in (gov.get("topics") or {}).keys():
             by_topic.setdefault(tp_name, [])
 
+    # Map scope -> real workspace directory from source_sessions so users can tell which project each pack belongs to
+    scope_workspace: dict[str, str] = {}
+    for sess in store.list_source_sessions(limit=200):
+        sc_m = str(sess.get("mapped_scope") or "").strip()
+        ws = str(sess.get("workspace") or "").strip()
+        if sc_m and ws and sc_m not in scope_workspace:
+            scope_workspace[sc_m] = ws
+
     def _summarize(name: str, items: list[dict[str, Any]], *, module_type: str, mounted: bool) -> dict[str, Any]:
         active = sum(1 for x in items if not x.get("suppressed"))
         suppressed = sum(1 for x in items if x.get("suppressed"))
@@ -213,9 +221,16 @@ def list_memory_modules(
         human = sum(1 for x in items if not x.get("suppressed") and x.get("source_authority") == "human_verified")
         latest = max((str(x.get("updated_at") or "") for x in items), default="")
         rule_bucket = "scopes" if module_type in ("core", "env", "scope") else "topics"
-        note = str(((gov.get(rule_bucket) or {}).get(name) or {}).get("note") or "")
+        rule = (gov.get(rule_bucket) or {}).get(name) or {}
+        note = str(rule.get("note") or "")
+        display_name = str(rule.get("display_name") or "")
+        first_active = next((x for x in items if not x.get("suppressed")), items[0] if items else None)
+        sample_excerpt = str((first_active or {}).get("content") or "").strip()[:80]
         return {
             "name": name,
+            "display_name": display_name,
+            "workspace_path": scope_workspace.get(name, "") if module_type in ("core", "env", "scope") else "",
+            "sample_excerpt": sample_excerpt,
             "module_type": module_type,
             "mounted": bool(mounted),
             "total": len(items),
@@ -265,10 +280,11 @@ def apply_module_action(
     action: str,
     scope: str | None = None,
     topic: str | None = None,
+    display_name: str | None = None,
     actor: str = "admin",
     reason: str = "",
 ) -> dict[str, Any]:
-    """Execute a modular pack action (`unmount`, `remount`, `suppress`, `restore`, `forget`)."""
+    """Execute a modular pack action (`unmount`, `remount`, `suppress`, `restore`, `forget`, `rename`)."""
     act = str(action or "").strip().lower()
     if act not in MODULE_ACTIONS:
         raise ValueError(f"action must be one of {MODULE_ACTIONS}")
@@ -277,6 +293,20 @@ def apply_module_action(
     clean_topic = validate_label(topic, "topic") if (topic is not None and str(topic).strip()) else None
     if not clean_scope and not clean_topic:
         raise ValueError("Provide at least one of `scope` or `topic` to target a memory module")
+
+    if act == "rename":
+        if clean_scope and clean_topic:
+            raise ValueError("Specify either `scope` OR `topic` (not both) for rename")
+        dname = str(display_name or "").strip()[:80]
+        note = str(reason or "").strip()[:160]
+        rule_patch = {"display_name": dname, "note": note}
+        updates = {"topics": {clean_topic: rule_patch}} if clean_topic else {"scopes": {clean_scope: rule_patch}}
+        gov = save_governance(store, updates)
+        return {
+            "action": "rename", "scope": clean_scope, "topic": clean_topic,
+            "display_name": dname, "note": note, "affected": 0,
+            "governance": gov, "global_revision": store.global_revision(),
+        }
 
     # Non-destructive mount / unmount via governance_policy_v2
     if act in ("unmount", "remount"):

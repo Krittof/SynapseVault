@@ -63,7 +63,7 @@ export async function renderGraph2dView(root) {
     emptyText: zh ? '当前作用域暂无记忆节点，先添加或导入记忆即可生成图谱。' : 'No memories in this view yet.',
   };
 
-  let graphData = { nodes: [], edges: [], byId: new Map(), presets: [], catalog: [], modCounts: new Map(), modMounted: new Map() };
+  let graphData = { nodes: [], edges: [], byId: new Map(), presets: [], catalog: [], modCounts: new Map(), modMounted: new Map(), modLabels: new Map() };
   let projectedMap = new Map();
   let dragging = false;
   let panDrag = false;
@@ -129,6 +129,11 @@ export async function renderGraph2dView(root) {
     draw();
   };
 
+  const modLabel = (modKey) => {
+    const custom = graphData.modLabels?.get(modKey);
+    return custom ? `${custom} (${modKey})` : modKey;
+  };
+
   const updateTooltip = (node, mx, my, stageW, stageH) => {
     if (!node) {
       tooltip.classList.add('hidden');
@@ -143,7 +148,7 @@ export async function renderGraph2dView(root) {
       el('div', { className: 'row-between', style: 'gap:8px;margin-bottom:4px;' }, [
         el('span', { className: 'row', style: 'gap:6px;' }, [
           el('span', { className: 'dot', style: `background:${modCol};margin:0;` }),
-          el('strong', { text: `${modulePrefix(modKey, view.groupBy)}${modKey}` }),
+          el('strong', { text: `${modulePrefix(modKey, view.groupBy)}${modLabel(modKey)}` }),
         ]),
         el('span', { className: `pill ${mounted ? 'pill-ok' : 'pill-warn'}`, text: mounted ? (zh ? '已挂载' : 'Mounted') : (zh ? '已卸挂' : 'Unmounted') }),
       ]),
@@ -297,7 +302,7 @@ export async function renderGraph2dView(root) {
         },
       }, [
         el('span', { className: 'dot', style: `background:${col};margin:0;` }),
-        el('span', { text: `${modulePrefix(modKey, view.groupBy)}${modKey}` }),
+        el('span', { text: `${modulePrefix(modKey, view.groupBy)}${graphData.modLabels?.get(modKey) || modKey}` }),
         el('span', { className: 'muted', text: `(${count})${mounted ? '' : ' ⚪'}` }),
       ]);
       capsuleBar.appendChild(btn);
@@ -313,14 +318,19 @@ export async function renderGraph2dView(root) {
   const rebuildModuleStats = () => {
     const counts = new Map();
     const mountedMap = new Map();
+    const labelsMap = new Map();
     for (const n of graphData.nodes) {
       const k = getModuleKey(n, view.groupBy);
       counts.set(k, (counts.get(k) || 0) + 1);
       if (n.mounted === false) mountedMap.set(k, false);
       else if (!mountedMap.has(k)) mountedMap.set(k, true);
+      if (view.groupBy === 'scope' && n.scope_display_name && !labelsMap.has(k)) {
+        labelsMap.set(k, n.scope_display_name);
+      }
     }
     graphData.modCounts = counts;
     graphData.modMounted = mountedMap;
+    graphData.modLabels = labelsMap;
     if (view.lockedModule && !counts.has(view.lockedModule)) view.lockedModule = null;
     renderCapsules();
   };

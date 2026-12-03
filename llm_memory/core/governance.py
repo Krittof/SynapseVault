@@ -54,11 +54,15 @@ def _clean_source_rules(raw: Any, key_name: str) -> dict[str, dict[str, Any]]:
             clean_k = validate_label(k.strip(), key_name)
         except ValueError:
             continue
-        out[clean_k] = {
+        entry: dict[str, Any] = {
             "included": bool(rule.get("included", True)),
             "auto_consolidate": bool(rule.get("auto_consolidate", True)),
             "note": str(rule.get("note") or "")[:160],
         }
+        dname = str(rule.get("display_name") or "").strip()[:80]
+        if dname:
+            entry["display_name"] = dname
+        out[clean_k] = entry
     return out
 
 

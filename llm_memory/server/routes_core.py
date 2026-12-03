@@ -411,6 +411,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             action=str(body.get("action") or ""),
             scope=body.get("scope"),
             topic=body.get("topic"),
+            display_name=body.get("display_name"),
             actor=tok.client_name,
             reason=str(body.get("reason") or ""),
         )
