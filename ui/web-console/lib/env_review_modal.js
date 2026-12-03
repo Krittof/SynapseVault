@@ -160,6 +160,7 @@ export async function openEnvReviewModal({
           zh,
           onDecide: runConflictDecision,
           onResolveAllDefaults: runResolveAllConflicts,
+          onPrev: () => { cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); },
           onSkip: () => { cursor = (cursor + 1) % queue.length; renderStep(); },
         }),
         { onClose: recordDismissed },
@@ -295,6 +296,9 @@ export async function openEnvReviewModal({
         ? el('button', { type: 'button', className: 'btn btn-accent-soft', text: zh ? '🌍 升格纯全局 (personal)' : '🌍 Promote → personal', onClick: () => runDecision('promote_personal') })
         : null,
       el('button', { type: 'button', className: 'btn btn-danger', text: zh ? '🗑 忽略丢弃' : '🗑 Discard', onClick: () => runDecision('discard') }),
+      queue.length > 1
+        ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏮ 上一条' : '⏮ Prev', onClick: () => { cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); } })
+        : null,
       queue.length > 1
         ? el('button', { type: 'button', className: 'btn btn-ghost', text: zh ? '⏭ 跳过看下一条' : '⏭ Skip Next', onClick: () => { cursor = (cursor + 1) % queue.length; renderStep(); } })
         : null,

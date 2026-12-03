@@ -259,6 +259,23 @@ export async function renderMemoriesView(root, { refreshStatus }) {
                 } catch (e) { showToast(friendlyError(e)); }
               },
             },
+            m.kind !== 'persona'
+              ? {
+                  label: m.kind === 'user_profile' ? (zh ? '🔓 取消永久保鲜' : '🔓 Remove Decay-Immune') : (zh ? '🔒 永久保鲜' : '🔒 Make Decay-Immune'),
+                  sub: m.kind === 'user_profile'
+                    ? (zh ? '恢复为普通记忆 (episode)' : 'Switch back to regular episode')
+                    : (zh ? '转为 user_profile：永不衰减，仅相关时注入' : 'Set kind=user_profile: never decays, recalled on demand'),
+                  onClick: async () => {
+                    try {
+                      const nextKind = m.kind === 'user_profile' ? 'episode' : 'user_profile';
+                      await state.api.request('POST', `/v1/memories/${m.id}/reclassify`, { expected_version: m.version, kind: nextKind });
+                      showToast(nextKind === 'user_profile' ? (zh ? `已设为永久保鲜 (#${m.id})` : `Marked decay-immune (#${m.id})`) : (zh ? `已取消永久保鲜 (#${m.id})` : `Reverted to episode (#${m.id})`));
+                      await refreshStatus();
+                      await loadList();
+                    } catch (e) { showToast(friendlyError(e)); }
+                  },
+                }
+              : null,
             m.scope && m.scope !== 'personal'
               ? {
                   label: zh ? '⬆ 晋升为全局记忆' : '⬆ Promote to Global',
@@ -296,6 +313,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
 
         const pills = [];
         if (m.pinned) pills.push(el('span', { className: 'pill pill-ok', text: zh ? '📌 红线' : '📌 PINNED', style: 'margin-left:4px;' }));
+        if (m.kind === 'user_profile') pills.push(el('span', { className: 'pill pill-rec', text: zh ? '🔒 永久保鲜' : '🔒 Decay-Immune', style: 'margin-left:4px;' }));
         const auth = m.source_authority || 'agent_inferred';
         pills.push(el('span', { className: `pill ${auth === 'human_verified' ? 'pill-ok' : ''}`, text: authLabel(auth, zh), style: 'margin-left:4px;' }));
         if (m.importance != null && Math.abs(Number(m.importance) - 1.0) > 0.05) pills.push(el('span', { className: 'pill', text: `w=${Number(m.importance).toFixed(1)}`, style: 'margin-left:4px;' }));
@@ -359,7 +377,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
 
   searchCard.append(
     h3,
-    el('div', { className: 'row', style: 'margin-bottom:6px;flex-wrap:wrap;' }, [
+    el('div', { className: 'row', 'data-tour': 'memories-filters', style: 'margin-bottom:6px;flex-wrap:wrap;' }, [
       qInput, moduleSel, customScopeIn, kindFilter, authFilter,
       el('label', { className: 'row muted' }, [pinnedOnly, zh ? '仅看红线' : 'Pinned only']),
       el('label', { className: 'row muted' }, [incPersonal, t('memories.includePersonal')]),

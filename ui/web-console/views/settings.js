@@ -8,7 +8,7 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const zh = state.lang === 'zh';
 
   // 0. Custom Recall Injection Budget (Presets + Global + Per-Client Overrides)
-  const rCard = el('div', { className: 'card' });
+  const rCard = el('div', { className: 'card', 'data-tour': 'settings-budget' });
   const rStatus = el('p', { className: 'muted', style: 'margin:4px 0 10px;' });
   const rLimitIn = el('input', { type: 'number', min: '1', max: '15', value: '4', style: 'width:80px;' });
   const rGuarIn = el('input', { type: 'number', min: '0', max: '5', value: '1', style: 'width:80px;' });

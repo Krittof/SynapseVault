@@ -18,7 +18,7 @@ function authBadge(auth, zh) {
 
 export async function renderTopicsView(root, { refreshStatus } = {}) {
   const zh = state.lang === 'zh';
-  const modCard = el('div', { className: 'card' });
+  const modCard = el('div', { className: 'card', 'data-tour': 'modules-card' });
   const wrap = el('div', { className: 'grid-2' });
   const left = el('div', { className: 'card' });
   const right = el('div', { className: 'card' });

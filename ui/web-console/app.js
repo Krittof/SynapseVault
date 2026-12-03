@@ -1,8 +1,9 @@
 /**
  * Thin modular shell router for SynapseVault Web Console (zero CDN).
  */
-import { closeDialog, copyText, el, friendlyError, helpIcon, openDialog, showToast, state, t } from './lib/api.js';
+import { closeDialog, copyText, el, friendlyError, showToast, state, t } from './lib/api.js';
 import { maybeAutoPromptEnvReview, openEnvReviewModal } from './lib/env_review_modal.js';
+import { isTourActive, startSpotlightTour, stopSpotlightTour } from './lib/tour.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderMemoriesView } from './views/memories.js';
 import { renderTopicsView } from './views/topics.js';
@@ -64,52 +65,20 @@ function syncAuthDismissControls() {
   document.getElementById('authCancelBtn')?.classList.toggle('hidden', !canDismiss);
 }
 
-function navigateTo(tabId) {
+async function navigateTo(tabId) {
   state.activeTab = tabId;
   renderChrome();
-  renderActiveView();
+  await renderActiveView();
 }
 
-let guideModalOpen = false;
-
 function closeGuideAndDialog() {
-  guideModalOpen = false;
+  stopSpotlightTour();
   closeDialog();
 }
 
 function openBeginnerGuideModal() {
-  guideModalOpen = true;
-  const zh = state.lang === 'zh';
-  const steps = zh
-    ? [
-        { num: '1', helpKey: 'guideStep1', title: '一键接入你的 AI 助手', desc: '在「Agent 挂载」选择 Antigravity / Cursor / Codex / Claude / dsh，选好接入模式（方式 A 自动注入、方式 B 标准 MCP、或 A+B 同时启用），点击「一键接入」复制配置粘贴即可。', tab: 'agents', btn: '去 Agent 挂载' },
-        { num: '2', helpKey: 'guideStep2', title: '只读导入旧会话（可选）', desc: '每个 Agent 卡片下方已自动归类本机历史会话（默认收起）。勾选「全部历史会话」无需展开即可导入，或点「按条挑选会话」精挑细选，全程严格只读不改原文件。', tab: 'agents', btn: '查看历史会话' },
-        { num: '3', helpKey: 'guideStep3', title: '开启全自动增量监听与整理（推荐）', desc: '在「三档检索 & 设置」里可开启后台只读增量监听，并配置任意 OpenAI 兼容 LLM API 自动提炼收件箱草稿，实现“聊天即记住、换软件不断片”。', tab: 'settings', btn: '去自动化设置' },
-        { num: '4', helpKey: 'guideStep4', title: '随时检索、编辑与可视化图谱', desc: '在「记忆库」中英混合秒查、编辑修订或永久遗忘；在「2D 关系图谱」里直观浏览跨 Agent 知识脉络；所有数据只存你本机 SQLite。', tab: 'graph2d', btn: '看 2D 关系图谱' },
-      ]
-    : [
-        { num: '1', helpKey: 'guideStep1', title: 'Connect Your AI Agents', desc: 'Go to Agent Mounts, pick Mode A (Auto-Inject), Mode B (MCP), or Mode A+B for Cursor / Codex / Claude / dsh / Antigravity, then click Connect and paste the snippet.', tab: 'agents', btn: 'Open Agent Mounts' },
-        { num: '2', helpKey: 'guideStep2', title: 'Import Historical Sessions (Read-Only)', desc: 'Local history is auto-grouped under each Agent (collapsed by default). Check All History or pick individual sessions — source files are never modified.', tab: 'agents', btn: 'Inspect History' },
-        { num: '3', helpKey: 'guideStep3', title: 'Enable Auto-Watch & LLM Auto-Curation', desc: 'In 3-Tier & Settings, turn on the read-only incremental watcher and configure any OpenAI-compatible Chat API to distill drafts automatically.', tab: 'settings', btn: 'Open Settings' },
-        { num: '4', helpKey: 'guideStep4', title: 'Search, Curate & Explore 2D Graph', desc: 'Use Memories for bilingual search/edit/forget and 2D Graph to explore cross-Agent memory clusters. Everything stays 100% local in SQLite.', tab: 'graph2d', btn: 'Open 2D Graph' },
-      ];
-
-  openDialog(zh ? 'SynapseVault 突触记忆库 · 新手 4 步引导' : 'SynapseVault · 4-Step Quick Start Guide', [
-    el('div', { className: 'row-between', style: 'margin-bottom:10px;' }, [
-      el('p', { className: 'muted', text: zh ? '默认 Tier 0 零显存开箱即用（约 17–25 MB 内存）。点击各步骤旁的「?」可查看详细解释：' : 'Zero-VRAM Tier 0 default (~17–25 MB RAM). Click any "?" badge below for step details:', style: 'margin:0;' }),
-      el('button', { className: 'btn btn-sm', text: 'EN / 中文', onClick: toggleLanguage }),
-    ]),
-    el('div', { className: 'grid-2' }, steps.map((st) => el('div', { className: 'guide-step' }, [
-      el('div', { className: 'row' }, [el('span', { className: 'guide-badge', text: st.num }), el('strong', { text: st.title }), helpIcon(st.helpKey)]),
-      el('div', { className: 'muted', text: st.desc }),
-      el('div', { style: 'margin-top:auto;padding-top:6px;' }, [
-        el('button', { className: 'btn btn-sm btn-accent-soft', text: st.btn, onClick: () => { closeGuideAndDialog(); navigateTo(st.tab); } }),
-      ]),
-    ]))),
-    el('div', { className: 'row-end', style: 'margin-top:14px;' }, [
-      el('button', { className: 'btn btn-primary', text: zh ? '我知道了，开始使用' : 'Got it, let’s start', onClick: closeGuideAndDialog }),
-    ]),
-  ]);
+  closeDialog({ silent: true });
+  startSpotlightTour({ navigateTo });
 }
 
 function renderChrome() {
@@ -235,8 +204,7 @@ function toggleLanguage() {
   renderChrome();
   renderStatusBar();
   if (state.status) renderActiveView();
-  const modalVisible = !document.getElementById('dialogModal')?.classList.contains('hidden');
-  if (guideModalOpen && modalVisible) openBeginnerGuideModal();
+  if (isTourActive()) startSpotlightTour({ navigateTo });
 }
 
 async function boot() {

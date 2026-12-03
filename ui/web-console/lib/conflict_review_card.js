@@ -51,6 +51,7 @@ export function buildConflictReviewNodes({
   zh,
   onDecide,
   onResolveAllDefaults,
+  onPrev,
   onSkip,
 }) {
   const src = conflict.source || {};
@@ -112,6 +113,14 @@ export function buildConflictReviewNodes({
       text: zh ? '🤝 保留双方共存（解除冲突）' : '🤝 Keep Both (Clear Conflict)',
       onClick: () => onDecide('keep_both', null),
     }),
+    totalCount > 1
+      ? el('button', {
+          type: 'button',
+          className: 'btn btn-ghost',
+          text: zh ? '⏮ 上一条' : '⏮ Prev',
+          onClick: onPrev,
+        })
+      : null,
     totalCount > 1
       ? el('button', {
           type: 'button',

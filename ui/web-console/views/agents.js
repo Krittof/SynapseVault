@@ -27,13 +27,13 @@ export async function renderAgentsView(root, { refreshStatus }) {
   const zh = state.lang === 'zh';
 
   const mountCard = el('div', { className: 'card' });
-  const toolbarRow = el('div', { className: 'row-between', style: 'margin:6px 0 12px;' });
+  const toolbarRow = el('div', { className: 'row-between', 'data-tour': 'agents-toolbar', style: 'margin:6px 0 12px;' });
   const summaryPills = el('div', { className: 'row' });
   const modeSel = el('select', {}, [
     el('option', { value: 'inbox', text: zh ? '历史导入去向：收件箱（推荐）' : 'Import to: Inbox (recommended)' }),
     el('option', { value: 'direct', text: zh ? '历史导入去向：直接入库' : 'Import to: Official Memories' }),
   ]);
-  const listWrap = el('div');
+  const listWrap = el('div', { 'data-tour': 'agents-list' });
   const customIn = el('input', { type: 'text', placeholder: t('agents.addCustomPlaceholder'), style: 'flex:1;min-width:220px;' });
 
   const agentUi = new Map();

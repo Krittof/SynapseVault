@@ -33,7 +33,7 @@ function relIcon(rtype) {
 export async function renderGraph2dView(root) {
   const zh = state.lang === 'zh';
   const card = el('div', { className: 'card graph-card' });
-  const stageWrap = el('div', { className: 'graph-layout' });
+  const stageWrap = el('div', { className: 'graph-layout', 'data-tour': 'graph-stage' });
   const stagePane = el('div', { className: 'graph-stage-pane' });
   const canvasBox = el('div', { className: 'graph-canvas-wrap' });
   const canvas = el('canvas', { className: 'graph-canvas' });
@@ -290,7 +290,7 @@ export async function renderGraph2dView(root) {
       const btn = el('button', {
         type: 'button',
         className: `capsule-pill${isLocked ? ' active' : ''}`,
-        style: isLocked ? `border-color:${col};background:${col}26;color:#fff;` : '',
+        style: isLocked ? `border-color:${col};background:${col}26;color:var(--text);` : '',
         onMouseenter: () => { view.hoverCapsuleMod = modKey; draw(); },
         onMouseleave: () => { view.hoverCapsuleMod = null; draw(); },
         onClick: () => {

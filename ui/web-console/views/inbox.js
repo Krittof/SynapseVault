@@ -12,7 +12,7 @@ export async function renderInboxView(root, { refreshStatus }) {
   const cText = el('textarea', { placeholder: t('inbox.capturePlaceholder') });
   const cScope = el('input', { type: 'text', value: 'personal' });
 
-  const qCard = el('div', { className: 'card' });
+  const qCard = el('div', { className: 'card', 'data-tour': 'inbox-queue' });
   const qList = el('div');
   const pullBox = el('pre', { className: 'code' });
   const pullAcc = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [pullBox])]);
