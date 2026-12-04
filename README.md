@@ -13,6 +13,8 @@
 
 Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, or any MCP-compatible AI assistant.
 
+> **Working across multiple machines or a team?** `SynapseVault` is 100% free & MIT for single-machine local use. Need `< 15 ms` offline cross-device sync (Work Laptop ↔ Home Desktop ↔ VPS) over Tailscale/HTTPS + Team RBAC? See **[SynapseVault Pro (Self-Hosted Hub)](#free-local-track-1-vs-self-hosted-hub-pro-track-2)**.
+
 ---
 
 ## Design Philosophy & Architecture
@@ -283,22 +285,21 @@ python -m eval.benchmark_ablation
 
 ## Free Local (Track 1) vs. Self-Hosted Hub Pro (Track 2)
 
-`SynapseVault` (this repository) is **100% free, MIT-licensed, and fully functional** for single-machine multi-agent memory on `127.0.0.1` (`~17–25 MB` RAM, zero third-party dependencies, 16-tool progressive MCP, customizable recall budgets, MMR diversity, and recall traces).
+`SynapseVault` (this repository, `v2.0.0`) is **100% free, MIT-licensed, and fully functional** for single-machine multi-agent memory on `127.0.0.1` (`~17–25 MB` RAM, zero third-party dependencies, Schema v5, 21-tool progressive MCP, `env:<machine>` scope isolation, Pure-Canvas 2D/3D graph, customizable recall budgets, MMR diversity, and recall traces).
 
-If you work across **multiple machines** (e.g., Windows/Mac workstation + Linux VPS nodes) or want a **private team memory hub** without running Postgres/Qdrant/Docker stacks — or risking SQLite corruption on Google Drive/Dropbox — there is an optional commercial self-hosted Pro Kit (`llm-memory-hub Pro`, one-time license, no recurring subscription):
+If you work across **multiple machines** (e.g., Work Laptop ↔ Home Desktop ↔ Linux VPS) or want a **private team memory hub** without running Postgres/Qdrant/Docker bloat — or risking SQLite corruption on Google Drive/Dropbox — there is an optional commercial self-hosted Pro Kit (**SynapseVault Pro**, one-time license, no recurring subscription, includes 12 months of all updates):
 
-| Capability | SynapseVault Local (Free · MIT) | `llm-memory-hub` Pro ($49 one-time · Self-Hosted) |
+| Capability | SynapseVault Local (Free · MIT · v2.0) | SynapseVault Pro ($49 one-time · Self-Hosted Hub) |
 | :--- | :---: | :---: |
-| Single-machine loopback daemon (`127.0.0.1`, ~21–32 MB bare-metal RAM) | Schema v3 (Included) | **Schema v4 (FTS5 + Profiles)** |
-| Tier 0 BM25 + MaxSim + MMR + pinned guardrails + custom Token budgets | Included | Included |
-| 16-tool Progressive MCP stdio + 4-tier Scoped Tokens + Recall Traces + `export-md` | Included | Included |
+| Single-machine loopback daemon (`127.0.0.1`, ~21–32 MB RAM, Pure-Canvas 2D/3D Graph) | **Schema v5** (Included) | **Schema v5 + SQLite FTS5 + Perf Profiles** |
+| 21-tool Progressive MCP stdio + `env:<machine>` + 4-tier Truth Authority + Recall Traces | Included | Included |
 | Authoritative Hub sync (`/v1/sync/delta`, batch capture, hot encrypted backup export) | — | **Included** |
-| Streamable HTTP `/mcp` (16 tools) + per-token rate limiting + server `machine` stamping | — | **Included** |
+| Streamable HTTP `/mcp` (21 tools) + per-token rate limiting + server `machine` stamping | — | **Included** |
 | PC `edge-sync` mirror (`< 15 ms` offline reads + `SIGKILL`-safe Outbox + tombstone purge + synced budgets) | — | **Included** |
 | Built-in standalone Mode B scheduled LLM curator (`curator-run`) + Mode A draft fallback | — | **Included** |
-| Tailscale zero-domain HTTPS, 2-minute Docker + Caddy stack, 4-client `setup` / `doctor` / `archive` / `import-md` CLI | — | **Included** |
+| Tailscale zero-domain HTTPS, 2-minute Docker + Caddy stack, `init` / `setup --apply` / `doctor` / `archive` CLI | — | **Included** |
 
-- **Self-Hosted Pro Kit ($49 one-time license)**: https://krittof.gumroad.com/l/llm-memory-hub-pro
+- **SynapseVault Pro ($49 Solo / $149 Team · 14-day refund)**: https://krittof.gumroad.com/l/llm-memory-hub-pro
 - **Custom team deployment**: Details and inquiry options are listed on the Pro Kit page.
 
 ---
