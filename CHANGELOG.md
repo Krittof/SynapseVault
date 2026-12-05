@@ -11,6 +11,10 @@ All notable changes to **SynapseVault** (`llm-memory-local`) are documented in t
 - **Codex Hard-Trigger `AGENTS.md` Rule Template & 5-Agent Injection Matrix**:
   - Upgraded the Codex rule template in `ui/web-console/lib/snippets.js` to use explicit hard triggers with lightweight `memory_index` (~15 tokens/item) so Codex recalls reliably even without a native per-turn prompt hook.
   - Documented the honest 5-Agent automatic recall & injection matrix and Antigravity plugin installation in `README.md` and `README.zh-CN.md`.
+- **Web Console Login & Settings Polish**:
+  - `/v1/health` dynamically returns the exact `token_cmd` matching the running daemon's `--data-dir`, and the login modal auto-fills it so custom-path installs always copy the right bootstrap command.
+  - Added a **"Remember token in this browser"** (`localStorage`, default ON; auto-cleared on `401`) checkbox on the login modal so reopening the Web Console does not require re-entering the token.
+  - Added a bilingual local model capability note (`>= 7B` recommended for local auto-curation) inside the LLM Auto-Curator settings card.
 
 ## [2.1.0] - 2026-12-05
 
