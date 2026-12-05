@@ -271,10 +271,18 @@ export async function renderSettingsView(root, { refreshStatus }) {
       llmUrlIn.value = cfg.llm_url || '';
       llmModelIn.value = cfg.llm_model || '';
       promoteModeSel.value = cfg.auto_promote_mode || 'auto';
+      const hasKey = Boolean(cfg.has_llm_api_key);
+      llmKeyIn.placeholder = hasKey
+        ? (zh ? '✓ 密钥已安全保存（留空则保持不变，重新输入可覆盖）' : '✓ Key saved securely (leave blank to keep, type to replace)')
+        : (zh ? '整理模型 API Key（加密存储，永不回显）' : 'Curator LLM API Key (write-only)');
+      llmKeyIn.classList.toggle('input-saved', hasKey);
+      const ready = hasKey && Boolean(cfg.llm_url) && Boolean(cfg.llm_model);
       const st = cfg.status || {};
       const parts = [
         zh ? `后台线程：${cfg.worker_running ? '运行中' : '休眠（零开销）'}` : `Worker: ${cfg.worker_running ? 'running' : 'idle'}`,
-        zh ? `已存整理 Key：${cfg.has_llm_api_key ? '是' : '否'}` : `LLM Key: ${cfg.has_llm_api_key ? 'Yes' : 'No'}`,
+        ready
+          ? (zh ? `整理模型：✓ 已配好（${cfg.llm_model}）${cfg.llm_curate_enabled ? '' : '，尚未勾选「开启自动整理」'}` : `Curator LLM: ✓ configured (${cfg.llm_model})${cfg.llm_curate_enabled ? '' : ', auto-curate not enabled yet'}`)
+          : (zh ? `整理模型：未配好（${hasKey ? '' : '缺 API Key '}${cfg.llm_url ? '' : '缺地址 '}${cfg.llm_model ? '' : '缺模型名'}）` : 'Curator LLM: not ready'),
       ];
       if (st.last_watch_at) parts.push(zh ? `上次增量扫描：${st.last_watch_at}` : `Last watch: ${st.last_watch_at}`);
       if (st.last_curate_at) parts.push(zh ? `上次自动整理：${st.last_curate_at}` : `Last curate: ${st.last_curate_at}`);
