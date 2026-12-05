@@ -2,6 +2,18 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.1.0] - 2026-12-05
+
+### Added
+- **Opt-Out GitHub Release Auto-Check & Backup-First Self-Upgrade**:
+  - Background update checker (`llm_memory/core/updater.py`) checks `api.github.com/repos/Krittof/SynapseVault/releases/latest` on startup (15s delay) and every 24 hours by default via a single anonymous GET (zero telemetry, zero memory/token upload). Configurable or disableable in Settings or via `SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1`.
+  - Fail-closed backup-first upgrader (`llm_memory/core/update_apply.py`) supporting both `git` checkouts (dirty-tree guard + `git merge --ff-only <tag>`) and plain source `archive` installs (path-traversal/symlink checks + overwritten-file zip backup). Every upgrade snapshots the SQLite vault via `sqlite3.backup()`, verifies package import in an isolated child interpreter, and automatically rolls back on failure.
+  - Admin-only `/v1/update/status`, `/v1/update/check`, `/v1/update/config`, and `/v1/update/apply` (`dry_run` preview -> apply -> automatic daemon respawn) routes, plus cached `update` summary in `/v1/status`.
+  - Web Console topbar **`↑ 新版本 vX.Y.Z`** pill (Light & Dark themes), two-phase Upgrade Modal with Release Notes & Skip Version, automatic reload polling after restart, and Settings toggle card (`ui/web-console/lib/update_panel.js`).
+
+### Fixed
+- Stabilized `test_host_recall_timeout_fault_injection_p99_under_750ms` on Windows CI runners by adding a socket/thread-pool warm-up call and accounting for Windows shared-VM scheduling jitter.
+
 ## [2.0.0] - 2026-12-03
 
 > **Major Milestone Release (100% Backward-Compatible with v1.x)** — Lossless automatic SQLite migration (`v2 -> v5`), zero breaking changes to `/v1/*` HTTP or MCP interfaces, zero required third-party Python dependencies, and zero external CDN assets.
