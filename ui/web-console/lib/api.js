@@ -37,7 +37,7 @@ export class ApiClient {
 
 export const state = {
   lang: localStorage.getItem('llmmem.lang') || 'zh',
-  api: new ApiClient(window.location.origin, sessionStorage.getItem('llmmem.token') || ''),
+  api: new ApiClient(window.location.origin, sessionStorage.getItem('llmmem.token') || localStorage.getItem('llmmem.token') || ''),
   status: null,
   activeTab: 'agents',
   lastIssuedToken: '',
