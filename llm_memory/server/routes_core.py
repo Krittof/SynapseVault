@@ -47,6 +47,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
                 "python_exe": sys.executable,
                 "repo_root": str(Path(__file__).resolve().parent.parent.parent),
             }
+            info["update"] = s.updater.summary()
         return 200, {"ok": True, "data": info}
 
     if path == "/v1/search" and method == "POST":

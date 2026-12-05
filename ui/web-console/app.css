@@ -122,6 +122,12 @@ html, body {
   animation: pulseReview 2.2s infinite;
 }
 .pill-review:hover { filter: brightness(1.15); border-color: #fde68a; }
+.pill-update {
+  cursor: pointer; font-weight: 600; color: #d1fae5;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.24));
+  border-color: rgba(52, 211, 153, 0.65);
+}
+.pill-update:hover { filter: brightness(1.14); border-color: #6ee7b7; }
 @keyframes pulseReview {
   0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.35); }
   50% { box-shadow: 0 0 0 5px rgba(251, 191, 36, 0); }
@@ -445,6 +451,12 @@ canvas.graph-canvas {
 :root[data-theme="light"] .seg-btn.active,
 :root[data-theme="light"] .seg-btn.active:hover { color: #ffffff; }
 :root[data-theme="light"] .pill-review:hover { filter: brightness(0.96); border-color: #d97706; color: #78350f; }
+:root[data-theme="light"] .pill-update {
+  color: #065f46;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.18), rgba(14, 165, 233, 0.15));
+  border-color: rgba(5, 150, 105, 0.55);
+}
+:root[data-theme="light"] .pill-update:hover { filter: brightness(0.96); border-color: #059669; color: #064e3b; }
 :root[data-theme="light"] .graph-tooltip { background: rgba(255, 255, 255, 0.96); box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16); }
 :root[data-theme="light"] .graph-tooltip-body { color: #1e293b; }
 :root[data-theme="light"] .capsule-pill { background: #ffffff; color: #334155; }

@@ -49,7 +49,7 @@ DSH_BRIDGE_OPS = frozenset({"dsh_bridge_query"})
 ADMIN_CONFIG_OPS = frozenset({
     "token_manage", "governance_manage", "pause_manage",
     "embedding_config", "persona_manage", "persona_observer_manage",
-    "backup_manage", "module_manage", "batch_manage",
+    "backup_manage", "module_manage", "batch_manage", "update_manage",
 })
 
 

@@ -3,6 +3,7 @@
  */
 import { closeDialog, copyText, el, friendlyError, showToast, state, t } from './lib/api.js';
 import { maybeAutoPromptEnvReview, openEnvReviewModal } from './lib/env_review_modal.js';
+import { openUpdateModal } from './lib/update_panel.js';
 import { isTourActive, refreshTourLanguage, startSpotlightTour, stopSpotlightTour } from './lib/tour.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderMemoriesView } from './views/memories.js';
@@ -175,6 +176,18 @@ function renderStatusBar() {
         className: 'pill pill-review',
         text: revText,
         onClick: () => openEnvReviewModal({ refreshStatus, onChanged: renderActiveView }),
+      }),
+    );
+  }
+  if (s.token_role === 'admin' && s.update?.available && !s.update?.skipped) {
+    const ver = s.update.latest_version;
+    pills.appendChild(
+      el('button', {
+        type: 'button',
+        className: 'pill pill-update',
+        title: zh ? `发现 SynapseVault 新版本 v${ver}，点击查看更新日志并一键备份升级` : `SynapseVault v${ver} is available. Click to view notes and upgrade.`,
+        text: zh ? `↑ 新版本 v${ver}` : `↑ Update v${ver}`,
+        onClick: () => openUpdateModal({ refreshStatus }),
       }),
     );
   }

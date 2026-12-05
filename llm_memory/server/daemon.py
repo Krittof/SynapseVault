@@ -41,11 +41,13 @@ from ..core.recall_trace import RecallTraceService
 from ..core.relations import RelationsService
 from ..core.retrieval import AdaptiveRetriever
 from ..core.store import ConflictError, MemoryStore, NotFoundError
+from ..core.updater import UpdateManager
 from ..core.validators import ScopeForbiddenError
 from .routes_admin import handle_admin_route
 from .routes_core import handle_core_route
 from .routes_dsh_compat import DshCompatBridge, handle_dsh_compat_route
 from .routes_inbox import handle_inbox_route
+from .routes_update import handle_update_route, respawn_daemon_process
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WEB_CONSOLE_DIR = Path(__file__).resolve().parent.parent.parent / "ui" / "web-console"
@@ -289,6 +291,9 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         self.batch = BatchRemediationService(store, self.relations)
         self.dsh = DshCompatBridge(store, self.retriever, self.inbox)
         self.automation = AutomationManager(store, self.inbox)
+        self.updater = UpdateManager(store.db_path.parent, current_version=__version__)
+        self._restart_requested = False
+        self._allow_restart = False
         self.web_console_dir = web_console_dir if web_console_dir is not None else WEB_CONSOLE_DIR
         self._observer_lock = threading.Lock()
         self._optional_plugins: dict[str, Any] = {}
@@ -297,6 +302,7 @@ class MemoryDaemonServer(ThreadingHTTPServer):
             handle_core_route,
             handle_inbox_route,
             handle_admin_route,
+            handle_update_route,
         ]
         super().__init__((host, port), _DaemonHandler)
 
@@ -322,11 +328,19 @@ class MemoryDaemonServer(ThreadingHTTPServer):
             "active_fingerprint": (prov._fingerprint if prov else ""),
         }
 
+    def request_restart(self) -> bool:
+        if not self._allow_restart:
+            return False
+        self._restart_requested = True
+        threading.Timer(0.6, self.shutdown).start()
+        return True
+
     def shutdown_clean(self) -> None:
-        try:
-            self.automation.stop()
-        except Exception:
-            pass
+        for obj in (self.updater, self.automation):
+            try:
+                obj.stop()
+            except Exception:
+                pass
         try:
             self.retriever.close()
         except Exception:
@@ -518,10 +532,14 @@ def run_daemon(
         )
         sys.stdout.flush()
 
+    server._allow_restart = True
+    server.updater.start_background()
     try:
         server.serve_forever(poll_interval=0.5)
     finally:
         server.shutdown_clean()
         server.server_close()
         lock.release()
+    if server._restart_requested:
+        respawn_daemon_process(data_dir=ddir, db_path=actual_db, host=str(bound_host), port=int(bound_port), token_path=actual_tok)
     return 0
