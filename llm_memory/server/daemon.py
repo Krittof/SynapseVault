@@ -414,7 +414,9 @@ class _DaemonHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path in ("/v1/health", "/healthz") and method == "GET":
-            self._send_json(200, {"ok": True, "data": {"status": "ok", "version": __version__, "rss_mb": rss_mb()}})
+            ddir = self.server.store.db_path.parent
+            tok_cmd = "python -m llm_memory.clients.cli token bootstrap" if ddir.resolve() == resolve_data_dir(None).resolve() else f'python -m llm_memory.clients.cli --data-dir "{ddir}" token bootstrap'
+            self._send_json(200, {"ok": True, "data": {"status": "ok", "version": __version__, "rss_mb": rss_mb(), "token_cmd": tok_cmd}})
             return
         if method == "GET" and not path.startswith(("/v1/", "/api/")):
             if self._serve_static(path):

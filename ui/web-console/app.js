@@ -335,6 +335,14 @@ async function boot() {
 
   renderChrome();
   renderStatusBar();
+  fetch(`${state.api.baseUrl}/v1/health`, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      const cmd = j?.data?.token_cmd;
+      const elCmd = document.getElementById('authCmdText');
+      if (cmd && elCmd) elCmd.textContent = cmd;
+    })
+    .catch(() => {});
   if (state.api.token) {
     const ok = await refreshStatus();
     if (ok) await renderActiveView();
