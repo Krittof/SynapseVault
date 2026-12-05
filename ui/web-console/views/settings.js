@@ -314,6 +314,13 @@ export async function renderSettingsView(root, { refreshStatus }) {
           curateIntIn,
         ]),
       ]),
+      el('p', {
+        className: 'muted',
+        style: 'margin:0 0 8px;font-size:12px;',
+        text: zh
+          ? '提示：自动整理需要稳定输出 JSON、过滤噪声并区分作用域。本地模型建议 ≥ 7B（如 Qwen3-8B / Qwen2.5-7B，经 Ollama / LM Studio / llama-server 接入，API Key 可留空）；≤ 3B 小模型容易误存碎话或解析失败，不建议使用。不强求纯离线时推荐低价云端模型（如 deepseek-chat / qwen-plus / gpt-4o-mini）。'
+          : 'Note: Auto-curation requires reliable JSON output, noise filtering, and scope classification. For local models (via Ollama / LM Studio / llama-server, blank API key), >= 7B (e.g. Qwen3-8B / Qwen2.5-7B) is recommended; <= 3B models often mis-store noise or fail JSON parsing. Cheap cloud models (deepseek-chat / gpt-4o-mini) yield cleaner results when offline mode is not required.',
+      }),
       el('div', { className: 'grid-2' }, [
         el('label', { className: 'field' }, [zh ? '整理模型 API 地址 (/v1/chat/completions)' : 'Chat Completions Endpoint URL', llmUrlIn]),
         el('label', { className: 'field' }, [zh ? '模型名称 (Model)' : 'Model Name', llmModelIn]),
