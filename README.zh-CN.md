@@ -18,6 +18,7 @@
 
 - **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。
 - **自动检查更新与备份升级（`v2.1+`）**：服务启动及每 24 小时匿名检查 GitHub Release（可在设置关闭或设 `SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1`），支持预检后一键备份升级并自动重启，失败自动回滚。
+- **可选本地向量模型（Tier 1B）**：运行 `python deploy/fetch_local_model.py` 即可下载并校验推荐的 `Qwen3-Embedding-0.6B`（Q8_0 GGUF，约 610 MiB，Apache-2.0，支持断点续传、读取 `HTTPS_PROXY`、可用 `--mirror` 指定镜像）。模型**刻意不打进仓库和 Release 压缩包**（GitHub 单文件 100 MB 上限，且自升级包限制 80 MB）；另需安装 llama.cpp 提供 `llama-server`，再把两个路径填入「设置 -> Tier 1B」。该模型仅用于向量检索，不能用于「LLM 自动整理」（整理请用 ≥ 7B 对话模型或云端 API）。
 
 ---
 

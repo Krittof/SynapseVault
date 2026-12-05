@@ -156,6 +156,13 @@ export async function renderSettingsView(root, { refreshStatus }) {
   ])]);
   const tier1bBox = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [
     el('p', { className: 'muted', text: t('settings.tier1bHint'), style: 'margin:0 0 8px;' }),
+    el('p', {
+      className: 'muted',
+      style: 'margin:0 0 8px;font-size:12px;',
+      text: zh
+        ? '没有模型？在项目目录运行 `python deploy/fetch_local_model.py` 一键下载并校验推荐的 Qwen3-Embedding-0.6B（Q8_0，约 610 MiB，Apache-2.0），脚本会打印要填入下方的路径；另需安装 llama.cpp 提供 llama-server。该模型仅用于向量检索，不能用于「LLM 自动整理」。'
+        : 'No model yet? Run `python deploy/fetch_local_model.py` in the project folder to download and verify the recommended Qwen3-Embedding-0.6B (Q8_0, ~610 MiB, Apache-2.0); it prints the paths to paste below. llama.cpp (llama-server) is required separately. This is an embedding model only, not for LLM auto-curation.',
+    }),
     el('div', { className: 'grid-2' }, [
       el('label', { className: 'field' }, [zh ? 'llama-server 可执行文件路径' : 'llama-server Binary Path', llamaIn]),
       el('label', { className: 'field' }, [zh ? 'GGUF 向量模型路径' : 'GGUF Model Path', ggufIn]),

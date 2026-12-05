@@ -27,6 +27,7 @@ Stop repeating your preferences, architecture decisions, and debugging lessons e
 
 - **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.
 - **Auto-Update Checker (`v2.1+`)**: Opt-out anonymous GitHub Release check on startup & every 24h (`SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1` to disable) with backup-first 1-click upgrade and automatic rollback on failure.
+- **Optional local vector model (Tier 1B)**: run `python deploy/fetch_local_model.py` to download and SHA-256-verify the recommended `Qwen3-Embedding-0.6B` (Q8_0 GGUF, ~610 MiB, Apache-2.0; resumable, honors `HTTPS_PROXY`, `--mirror` supported). The model is intentionally **not** bundled in the repo or release zip (GitHub's 100 MB file limit and the 80 MB self-upgrade archive limit); install llama.cpp for `llama-server`, then paste both paths into Settings -> Tier 1B. It is an embedding model only and cannot be used for LLM auto-curation (use a >= 7B chat model or a cloud API for that).
 
 ---
 
