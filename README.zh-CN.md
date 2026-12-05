@@ -1,10 +1,23 @@
 # SynapseVault（突触记忆库）
 
-[English](README.md) | **简体中文** | [版本更新日志 (v2.0.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
+[English](README.md) | **简体中文** | [版本更新日志 (v2.1.1)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
 
 **SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
 让你在 **Cursor**、**Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek Harness (`dsh`)** 及任意 MCP 客户端之间自由切换，不再反复重复你的个人习惯、项目架构决策和排错结论。
+
+### 5 大 Agent 自动注入与接入能力对照（`v2.1.1`）
+
+| 客户端 | 首轮 & 每轮自动注入 | 21 工具标准 MCP | 只读历史扫描 / 自动监听 |
+| :--- | :--- | :---: | :---: |
+| **Antigravity** | **支持** — 内置插件包 [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault)（`PreInvocation` 钩子 + 同轮去重） | 支持 | 支持 |
+| **Claude Code** | **支持** — `UserPromptSubmit` Hook（`hook-inject`） | 支持 | 支持 |
+| **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 |
+| **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 |
+| **OpenAI Codex** | **规则驱动** *（Codex 暂无原生逐轮 Hook）* — 控制台提供硬触发 `AGENTS.md` 模板（轻调 `memory_index` ~15 Token/条） | 支持 | 支持 *（后台只读兜底防漏记）* |
+
+- **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。
+- **自动检查更新与备份升级（`v2.1+`）**：服务启动及每 24 小时匿名检查 GitHub Release（可在设置关闭或设 `SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1`），支持预检后一键备份升级并自动重启，失败自动回滚。
 
 ---
 

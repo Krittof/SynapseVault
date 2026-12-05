@@ -1,8 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.0.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.1.1)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
-[![Release: v2.0.0](https://img.shields.io/badge/release-v2.0.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.0.0)
+[![Release: v2.1.1](https://img.shields.io/badge/release-v2.1.1-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.1.1)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
@@ -14,6 +14,19 @@
 Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, or any MCP-compatible AI assistant.
 
 > **Working across multiple machines or a team?** `SynapseVault` is 100% free & MIT for single-machine local use. Need `< 15 ms` offline cross-device sync (Work Laptop ↔ Home Desktop ↔ VPS) over Tailscale/HTTPS + Team RBAC? See **[SynapseVault Pro (Self-Hosted Hub)](#free-local-track-1-vs-self-hosted-hub-pro-track-2)**.
+
+### Supported Agents & Automatic Recall Matrix (`v2.1.1`)
+
+| Agent | Automatic First-Turn & Per-Turn Injection | Active MCP Tools (21) | Read-Only History Capture |
+| :--- | :--- | :---: | :---: |
+| **Antigravity** | **Yes** — bundled plugin [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault) (`PreInvocation` hook + same-turn dedup) | Yes | Yes |
+| **Claude Code** | **Yes** — `UserPromptSubmit` hook (`hook-inject`) | Yes | Yes |
+| **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes |
+| **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes |
+| **OpenAI Codex** | **Rule-driven** *(no native per-turn prompt hook yet)* — use the hard-trigger `AGENTS.md` template in Web Console (`memory_index` ~15 tokens/item) | Yes | Yes *(Auto-Watch fallback)* |
+
+- **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.
+- **Auto-Update Checker (`v2.1+`)**: Opt-out anonymous GitHub Release check on startup & every 24h (`SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1` to disable) with backup-first 1-click upgrade and automatic rollback on failure.
 
 ---
 

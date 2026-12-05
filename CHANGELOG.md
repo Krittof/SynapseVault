@@ -2,6 +2,16 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.1.1] - 2026-12-05
+
+### Added
+- **Bundled Antigravity Plugin (`plugins/antigravity/synapsevault`)**:
+  - One-unit toggleable plugin bundling `PreInvocation` automatic recall (`hooks.json`), 21-tool MCP server (`mcp_config.json`), always-on conflict/authority rules (`rules/AGENTS.md`), progressive-disclosure skill (`skills/synapsevault-memory/SKILL.md`), and vector logo.
+  - Added `--format antigravity-json` to `hook-inject` (`llm_memory/clients/hook_inject.py`) with per-turn `(conversationId, sha256(lastUserInput))` deduplication so autonomous multi-step tool loops do not re-inject duplicates, and fail-closed `{}` fallback when offline.
+- **Codex Hard-Trigger `AGENTS.md` Rule Template & 5-Agent Injection Matrix**:
+  - Upgraded the Codex rule template in `ui/web-console/lib/snippets.js` to use explicit hard triggers with lightweight `memory_index` (~15 tokens/item) so Codex recalls reliably even without a native per-turn prompt hook.
+  - Documented the honest 5-Agent automatic recall & injection matrix and Antigravity plugin installation in `README.md` and `README.zh-CN.md`.
+
 ## [2.1.0] - 2026-12-05
 
 ### Added
