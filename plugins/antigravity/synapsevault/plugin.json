@@ -1,0 +1,11 @@
+{
+  "name": "synapsevault",
+  "displayName": "SynapseVault",
+  "description": "Local-first multi-agent long-term memory vault: automatic PreInvocation memory recall, 21-tool MCP server, authority-aware conflict rules, and progressive-disclosure memory workflow.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Search my SynapseVault memories for project conventions and environment rules",
+    "Save this architectural decision to SynapseVault for future sessions",
+    "Check SynapseVault for any pending memory conflicts or machine-env reviews"
+  ]
+}

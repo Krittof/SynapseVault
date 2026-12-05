@@ -228,9 +228,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_rva.add_argument("--yes", action="store_true", help="Confirm batch approval")
 
     p_hk = sub.add_parser("hook-inject", help="Fail-closed per-turn memory recall helper for Agent prompt hooks")
-    p_hk.add_argument("--origin", default=f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
+    p_hk.add_argument("--origin", default=os.environ.get("LLM_MEMORY_ORIGIN") or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
     p_hk.add_argument("--token-file", default=None)
-    p_hk.add_argument("--format", choices=["text", "cursor-json"], default="text")
+    p_hk.add_argument("--format", choices=["text", "cursor-json", "antigravity-json"], default="text")
     p_hk.add_argument("--prompt", default=None)
     p_hk.add_argument("--cwd", default=None)
     p_hk.add_argument("--limit", type=int, default=None, help="Override injected items (1..15; default uses server recall_budget)")

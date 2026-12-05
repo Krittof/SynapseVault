@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,11 +14,56 @@ from ..core.platform_paths import default_token_path, load_protected_text, resol
 from ..core.store import slugify_workspace
 from .http_client import MemoryHttpClient
 
+_DEDUP_MAX_ENTRIES = 64
+
+
+def _dedup_cache_path(data_dir: str | None) -> Path:
+    plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
+    if plugin_data:
+        return Path(plugin_data).expanduser() / "synapsevault_hook_dedup.json"
+    return resolve_data_dir(data_dir) / "antigravity_hook_dedup.json"
+
+
+def _already_injected_this_turn(cache_path: Path, conv_id: str, query_hash: str) -> bool:
+    if not conv_id:
+        return False
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and raw.get(conv_id) == query_hash:
+            return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def _mark_injected_this_turn(cache_path: Path, conv_id: str, query_hash: str) -> None:
+    if not conv_id:
+        return
+    try:
+        data: dict[str, str] = {}
+        if cache_path.is_file():
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = {str(k): str(v) for k, v in loaded.items()}
+        data.pop(conv_id, None)
+        data[conv_id] = query_hash
+        if len(data) > _DEDUP_MAX_ENTRIES:
+            for old_k in list(data.keys())[:-_DEDUP_MAX_ENTRIES]:
+                data.pop(old_k, None)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    except OSError:
+        pass
+
 
 def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
-    """Fail-closed per-turn prompt hook helper (Claude UserPromptSubmit / Cursor beforeSubmitPrompt / generic)."""
+    """Fail-closed per-turn prompt hook helper (Claude UserPromptSubmit / Cursor beforeSubmitPrompt / Antigravity PreInvocation)."""
+    json_fmt = args.format in ("cursor-json", "antigravity-json")
+
     def _empty() -> int:
-        if args.format == "cursor-json":
+        if json_fmt:
             sys.stdout.write("{}\n")
         return 0
 
@@ -30,21 +76,36 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
                     pass
         raw_prompt = args.prompt
         cwd = args.cwd or ""
+        conv_id = ""
         if raw_prompt is None and not sys.stdin.isatty():
             stdin_txt = sys.stdin.read().strip()
             if stdin_txt:
                 try:
                     payload = json.loads(stdin_txt)
                     if isinstance(payload, dict):
-                        raw_prompt = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("message") or "")
+                        raw_prompt = str(
+                            payload.get("lastUserInput")
+                            or payload.get("prompt")
+                            or payload.get("user_prompt")
+                            or payload.get("message")
+                            or ""
+                        )
+                        conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
                         if not cwd:
-                            cwd = str(payload.get("cwd") or payload.get("workspace") or "")
+                            ws_paths = payload.get("workspacePaths")
+                            ws_first = str(ws_paths[0]) if isinstance(ws_paths, list) and ws_paths else ""
+                            cwd = str(payload.get("cwd") or payload.get("workspace") or ws_first or "")
                     else:
                         raw_prompt = stdin_txt
                 except json.JSONDecodeError:
                     raw_prompt = stdin_txt
         query = str(raw_prompt or "").strip()[:500]
         if len(query) < 2:
+            return _empty()
+
+        dedup_path = _dedup_cache_path(data_dir)
+        q_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()[:24]
+        if args.format == "antigravity-json" and _already_injected_this_turn(dedup_path, conv_id, q_hash):
             return _empty()
 
         tok = os.environ.get("LLM_MEMORY_TOKEN", "").strip()
@@ -76,6 +137,8 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         res = cli.request("POST", "/v1/recall-packet", req_body)
         hits = res.get("items") or []
         if not hits:
+            if args.format == "antigravity-json":
+                _mark_injected_this_turn(dedup_path, conv_id, q_hash)
             return _empty()
 
         tid_attr = f' trace_id="{res["trace_id"]}"' if res.get("trace_id") else ""
@@ -91,7 +154,14 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             lines.append(f"- [{prefix}{provenance}]{warn} {str(h.get('content') or '')[:320]}")
         lines.append("</long_term_memory_context>")
         block = "\n".join(lines)
-        if args.format == "cursor-json":
+        if args.format == "antigravity-json":
+            _mark_injected_this_turn(dedup_path, conv_id, q_hash)
+            out = {
+                "injectSteps": [{"systemMessage": {"systemMessage": block}}],
+                "terminationBehavior": "",
+            }
+            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+        elif args.format == "cursor-json":
             sys.stdout.write(json.dumps({"additionalContext": block}, ensure_ascii=False) + "\n")
         else:
             sys.stdout.write(block + "\n")

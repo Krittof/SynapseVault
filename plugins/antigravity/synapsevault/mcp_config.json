@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "synapsevault": {
+      "command": "python",
+      "args": ["-m", "llm_memory.clients.mcp_stdio"],
+      "env": {
+        "LLM_MEMORY_ORIGIN": "http://127.0.0.1:8775"
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "synapsevault-recall": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -m llm_memory.clients.cli hook-inject --format antigravity-json",
+        "timeout": 3
+      }
+    ]
+  }
+}
