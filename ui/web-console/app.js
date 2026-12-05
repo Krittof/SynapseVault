@@ -97,6 +97,8 @@ function renderChrome() {
   document.getElementById('authConnectBtn').textContent = t('common.connect');
   const cancelBtn = document.getElementById('authCancelBtn');
   if (cancelBtn) cancelBtn.textContent = t('common.cancel');
+  const remLbl = document.getElementById('authRememberLabel');
+  if (remLbl) remLbl.textContent = zh ? '在此浏览器记住 Token（关闭标签页免重输）' : 'Remember token in this browser (skip re-entry on new tabs)';
   syncAuthDismissControls();
 
   const nav = document.getElementById('navTabs');
@@ -208,6 +210,8 @@ export async function refreshStatus({ suppressAutoReview = false } = {}) {
   } catch (err) {
     if (err.status === 401) {
       state.status = null;
+      sessionStorage.removeItem('llmmem.token');
+      localStorage.removeItem('llmmem.token');
       renderStatusBar();
       document.getElementById('authModal').classList.remove('hidden');
       return false;
@@ -314,6 +318,9 @@ async function boot() {
     if (ok) {
       state.issuedTokensByAgent = {};
       sessionStorage.setItem('llmmem.token', val);
+      const remember = Boolean(document.getElementById('authRememberChk')?.checked);
+      if (remember) localStorage.setItem('llmmem.token', val);
+      else localStorage.removeItem('llmmem.token');
       syncAuthDismissControls();
       renderActiveView();
     } else {
