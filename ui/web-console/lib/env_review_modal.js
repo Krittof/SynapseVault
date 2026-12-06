@@ -123,7 +123,9 @@ export async function openEnvReviewModal({
           showToast(
             decision === 'keep_both'
               ? (zh ? '已解除冲突，保留双方共存' : 'Conflict cleared; both kept')
-              : (zh ? `已裁决：#${r.winner_id} 取代 #${r.loser_id}` : `Resolved: #${r.winner_id} supersedes #${r.loser_id}`),
+              : decision === 'reject_both'
+                ? (zh ? '已两方都不要，两条记忆均已软抑制（可在记忆库随时恢复）' : 'Rejected both; both memories soft-suppressed')
+                : (zh ? `已裁决：#${r.winner_id} 取代 #${r.loser_id}` : `Resolved: #${r.winner_id} supersedes #${r.loser_id}`),
           );
           const rmIdx = queue.findIndex((x) => x.entryType === 'conflict' && x.relation_id === targetRelId);
           if (rmIdx >= 0) queue.splice(rmIdx, 1);
@@ -168,6 +170,32 @@ export async function openEnvReviewModal({
         }
       };
 
+      const runRejectAllConflicts = async () => {
+        if (busy || !conflictItems.length) return;
+        busy = true;
+        try {
+          const r = await state.api.request('POST', '/v1/reviews/conflicts/reject-all', {
+            expected_relation_ids: conflictItems.map((x) => x.relation_id),
+          });
+          const errCnt = (r.errors || []).length;
+          const errSuffix = errCnt ? (zh ? `，${errCnt} 组失败` : `, ${errCnt} failed`) : '';
+          showToast(
+            zh
+              ? `已一键拒绝 ${r.rejected} 组冲突（共停用 ${r.suppressed_count ?? 0} 条记忆，可随时恢复）${errSuffix}`
+              : `Rejected ${r.rejected} conflicts (${r.suppressed_count ?? 0} memories suppressed)${errSuffix}`,
+          );
+          await fetchQueue();
+          if (closed) syncDismissed();
+          if (refreshStatus) await refreshStatus({ suppressAutoReview: true });
+          if (onChanged) await onChanged();
+          renderStep();
+        } catch (e) {
+          showToast(friendlyError(e));
+        } finally {
+          busy = false;
+        }
+      };
+
       openDialog(
         zh ? '⚡ 记忆冲突仲裁 · 逐条确认（含默认推荐）' : '⚡ Conflict Resolution · Default Recommended',
         buildConflictReviewNodes({
@@ -178,6 +206,7 @@ export async function openEnvReviewModal({
           zh,
           onDecide: runConflictDecision,
           onResolveAllDefaults: runResolveAllConflicts,
+          onRejectAllConflicts: runRejectAllConflicts,
           onPrev: () => { if (busy) return; cursor = (cursor - 1 + queue.length) % queue.length; renderStep(); },
           onSkip: () => { if (busy) return; cursor = (cursor + 1) % queue.length; renderStep(); },
         }),

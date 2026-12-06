@@ -13,6 +13,7 @@ from ..core.reviews import (
     decide_review,
     list_pending_conflicts,
     list_pending_reviews,
+    reject_all_conflicts,
     resolve_all_conflicts_default,
     stage_review_item,
 )
@@ -133,6 +134,19 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
         tokens.authorize(tok, "reclassify")
         body = ctx.read_json()
         res = resolve_all_conflicts_default(
+            store, s.relations,
+            expected_relation_ids=body.get("expected_relation_ids"),
+            actor=tok.client_name,
+            allowed_scopes=tok.allowed_scopes,
+            bound_machine=bound_machine,
+        )
+        s.dsh.retire_pending()
+        return 200, {"ok": True, "data": res}
+
+    if path == "/v1/reviews/conflicts/reject-all" and method == "POST":
+        tokens.authorize(tok, "reclassify")
+        body = ctx.read_json()
+        res = reject_all_conflicts(
             store, s.relations,
             expected_relation_ids=body.get("expected_relation_ids"),
             actor=tok.client_name,

@@ -51,6 +51,7 @@ export function buildConflictReviewNodes({
   zh,
   onDecide,
   onResolveAllDefaults,
+  onRejectAllConflicts,
   onPrev,
   onSkip,
 }) {
@@ -113,6 +114,13 @@ export function buildConflictReviewNodes({
       text: zh ? '🤝 保留双方共存（解除冲突）' : '🤝 Keep Both (Clear Conflict)',
       onClick: () => onDecide('keep_both', null),
     }),
+    el('button', {
+      type: 'button',
+      className: 'btn btn-danger',
+      title: zh ? '软抑制双方记忆并解除冲突，后续不再召回（可在记忆库随时恢复）' : 'Soft-suppress both memories and clear conflict (reversible in Memories)',
+      text: zh ? '🗑 两方都不要（同时停用）' : '🗑 Reject Both (Suppress Both)',
+      onClick: () => onDecide('reject_both', null),
+    }),
     totalCount > 1
       ? el('button', {
           type: 'button',
@@ -157,13 +165,53 @@ export function buildConflictReviewNodes({
     ]),
   ]);
 
-  const footerBar = el('div', { className: 'row-between', style: 'margin-top:14px;padding-top:12px;border-top:1px solid var(--border);' }, [
-    el('button', {
-      type: 'button',
-      className: 'btn btn-sm btn-accent-soft',
-      text: zh ? `⚡ 一键按推荐默认处理全部冲突（共 ${conflictCount} 组）` : `⚡ Resolve All Conflicts by Default (${conflictCount})`,
-      onClick: () => confirmAcc.classList.toggle('open'),
-    }),
+  const rejectConfirmAcc = el('div', { className: 'acc-wrap' }, [
+    el('div', { className: 'acc-inner' }, [
+      el('div', { className: 'review-confirm-strip' }, [
+        el('div', {
+          text: zh
+            ? `确认一键拒绝全部 ${conflictCount} 组冲突？所有冲突涉及的双方记忆均会被软抑制（不再召回注入，但保留在记忆库中随时可恢复）。`
+            : `Reject all ${conflictCount} conflicts? Both sides of every conflict will be soft-suppressed (reversible anytime in Memories).`,
+        }),
+        el('div', { className: 'row', style: 'margin-top:8px;' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm btn-danger',
+            text: zh ? `确认一键全拒绝 (${conflictCount} 组)` : `Confirm Reject All (${conflictCount})`,
+            onClick: onRejectAllConflicts,
+          }),
+          el('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            text: zh ? '取消' : 'Cancel',
+            onClick: () => rejectConfirmAcc.classList.remove('open'),
+          }),
+        ]),
+      ]),
+    ]),
+  ]);
+
+  const footerBar = el('div', { className: 'row-between', style: 'margin-top:14px;padding-top:12px;border-top:1px solid var(--border);gap:8px;' }, [
+    el('div', { className: 'row', style: 'gap:8px;' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-accent-soft',
+        text: zh ? `⚡ 一键按推荐默认处理全部冲突（共 ${conflictCount} 组）` : `⚡ Resolve All by Default (${conflictCount})`,
+        onClick: () => {
+          rejectConfirmAcc.classList.remove('open');
+          confirmAcc.classList.toggle('open');
+        },
+      }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-danger',
+        text: zh ? `🗑 一键全拒绝（共 ${conflictCount} 组）` : `🗑 Reject All (${conflictCount})`,
+        onClick: () => {
+          confirmAcc.classList.remove('open');
+          rejectConfirmAcc.classList.toggle('open');
+        },
+      }),
+    ]),
     el('button', {
       type: 'button',
       className: 'btn btn-sm',
@@ -172,5 +220,5 @@ export function buildConflictReviewNodes({
     }),
   ]);
 
-  return [progressBar, hintBanner, compareGrid, actionsRow, footerBar, confirmAcc];
+  return [progressBar, hintBanner, compareGrid, actionsRow, footerBar, confirmAcc, rejectConfirmAcc];
 }

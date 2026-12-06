@@ -16,7 +16,7 @@ from .db import utc_now
 from .store import ConflictError, MemoryStore, NotFoundError, validate_label
 from .validators import ScopeForbiddenError, build_scope_filter_sql, scope_matches_patterns
 
-CONFLICT_DECISIONS = ("adopt_default", "adopt_winner", "keep_both")
+CONFLICT_DECISIONS = ("adopt_default", "adopt_winner", "keep_both", "reject_both")
 _AUTH_RANK = {"human_verified": 4, "code_observed": 3, "doc_extracted": 2, "agent_inferred": 1}
 
 
@@ -166,7 +166,7 @@ def decide_conflict(
     allowed_scopes: Iterable[str] | None = None,
     bound_machine: str | None = None,
 ) -> dict[str, Any]:
-    """Atomically resolve a `contradicts` pair (`adopt_default` | `adopt_winner` | `keep_both`)."""
+    """Atomically resolve a `contradicts` pair (`adopt_default` | `adopt_winner` | `keep_both` | `reject_both`)."""
     del relations  # Mutations run atomically inside one SQLite write transaction below.
     if type(relation_id) is not int or relation_id < 1:
         raise ValueError("relation_id must be a positive integer")
@@ -190,7 +190,9 @@ def decide_conflict(
         trow = conn.execute("SELECT * FROM memories WHERE id=?", (tid,)).fetchone()
         if srow is None or trow is None:
             raise NotFoundError("Conflict endpoint memory not found")
-        if srow["status"] != "active" or trow["status"] != "active" or int(srow["suppressed"] or 0) or int(trow["suppressed"] or 0):
+        if srow["status"] != "active" or trow["status"] != "active":
+            raise ConflictError("Conflict endpoints are no longer both active")
+        if dec != "reject_both" and (int(srow["suppressed"] or 0) or int(trow["suppressed"] or 0)):
             raise ConflictError("Conflict endpoints are no longer both active and unsuppressed")
         if not (
             _scope_permitted(str(srow["scope"]), allowed_scopes, bound_machine=bound_machine)
@@ -207,6 +209,22 @@ def decide_conflict(
         if dec == "keep_both":
             rev = store.db.bump_revision(conn)
             return {"relation_id": relation_id, "decision": "keep_both", "winner_id": None, "loser_id": None, "global_revision": rev}
+        if dec == "reject_both":
+            rev = store.db.bump_revision(conn)
+            conn.execute(
+                "UPDATE memories SET suppressed=1, updated_rev=?, updated_at=? WHERE id IN (?, ?)",
+                (rev, now, sid, tid),
+            )
+            for row in (srow, trow):
+                conn.execute(
+                    "INSERT INTO memory_revisions(memory_id, version, action, content, search_terms, actor, created_at) "
+                    "VALUES(?, ?, 'conflict_reject_both', ?, ?, ?, ?)",
+                    (int(row["id"]), int(row["version"]), row["content"], row["search_terms"], clean_actor, now),
+                )
+            return {
+                "relation_id": relation_id, "decision": "reject_both",
+                "winner_id": None, "loser_id": None, "suppressed_ids": [sid, tid], "global_revision": rev,
+            }
 
         src_d, dst_d = dict(srow), dict(trow)
         def_win, def_lose, _ = pick_default_conflict_winner(src_d, dst_d)
@@ -279,6 +297,41 @@ def resolve_all_conflicts_default(
     return {"resolved": len(resolved), "items": resolved, "errors": errors, "global_revision": store.global_revision()}
 
 
+def reject_all_conflicts(
+    store: MemoryStore,
+    relations: Any,
+    *,
+    expected_relation_ids: list[int] | None = None,
+    actor: str = "admin",
+    allowed_scopes: Iterable[str] | None = None,
+    bound_machine: str | None = None,
+) -> dict[str, Any]:
+    """One-click reject listed conflicts by soft-suppressing both sides of each pair."""
+    pending = list_pending_conflicts(
+        store,
+        allowed_scopes=allowed_scopes,
+        bound_machine=bound_machine,
+        expected_relation_ids=expected_relation_ids,
+        limit=500,
+    )
+    rejected, errors, suppressed_set = [], [], set()
+    for c in pending:
+        try:
+            r = decide_conflict(
+                store, relations, c["relation_id"],
+                decision="reject_both",
+                actor=actor, allowed_scopes=allowed_scopes, bound_machine=bound_machine,
+            )
+            rejected.append(r)
+            suppressed_set.update(r.get("suppressed_ids") or [])
+        except Exception as exc:
+            errors.append({"relation_id": c["relation_id"], "error": str(exc)})
+    return {
+        "rejected": len(rejected), "suppressed_count": len(suppressed_set),
+        "items": rejected, "errors": errors, "global_revision": store.global_revision(),
+    }
+
+
 __all__ = [
     "CONFLICT_DECISIONS",
     "pick_default_conflict_winner",
@@ -286,4 +339,5 @@ __all__ = [
     "list_pending_conflicts",
     "decide_conflict",
     "resolve_all_conflicts_default",
+    "reject_all_conflicts",
 ]

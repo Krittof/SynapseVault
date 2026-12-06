@@ -671,6 +671,41 @@ class TestV14EnvReviewsAndGraph(unittest.TestCase):
         self.assertNotIn("[mcp_servers.llm_memory]", t_path.read_text(encoding="utf-8"))
         self.assertIn('model = "gpt-5"', t_path.read_text(encoding="utf-8"))
 
+    def test_conflict_reject_both_and_reject_all(self) -> None:
+        from llm_memory.core.relations import RelationsService
+        from llm_memory.core.reviews import decide_conflict, list_pending_conflicts, reject_all_conflicts
+
+        rels = RelationsService(self.store)
+        m1 = self.store.add_memory("Use approach Alpha", scope="project:alpha", kind="episode", topic="arch")
+        m2 = self.store.add_memory("Use approach Beta", scope="project:alpha", kind="episode", topic="arch")
+        m3 = self.store.add_memory("Use approach Gamma", scope="project:alpha", kind="episode", topic="arch")
+        m4 = self.store.add_memory("Use approach Delta", scope="project:alpha", kind="episode", topic="arch")
+        rel12 = rels.add_relation(m1["id"], m2["id"], "contradicts")
+        rels.add_relation(m3["id"], m4["id"], "contradicts")
+        rels.add_relation(m3["id"], m1["id"], "contradicts")  # overlapping pair
+
+        # 1) Single-pair reject_both soft-suppresses both endpoints & clears contradicts edge
+        res = decide_conflict(self.store, rels, rel12["id"], decision="reject_both", actor="admin")
+        self.assertEqual(res["decision"], "reject_both")
+        self.assertEqual(set(res["suppressed_ids"]), {m1["id"], m2["id"]})
+        self.assertEqual(int(self.store.get_memory(m1["id"])["suppressed"]), 1)
+        self.assertEqual(int(self.store.get_memory(m2["id"])["suppressed"]), 1)
+
+        # 2) One-click reject_all_conflicts suppresses remaining conflict pairs cleanly
+        rem = list_pending_conflicts(self.store)
+        self.assertEqual(len(rem), 1)
+        rj = reject_all_conflicts(
+            self.store, rels,
+            expected_relation_ids=[c["relation_id"] for c in rem],
+            actor="admin",
+        )
+        self.assertEqual(rj["rejected"], 1)
+        self.assertEqual(rj["suppressed_count"], 2)
+        self.assertEqual(rj["errors"], [])
+        self.assertEqual(int(self.store.get_memory(m3["id"])["suppressed"]), 1)
+        self.assertEqual(int(self.store.get_memory(m4["id"])["suppressed"]), 1)
+        self.assertEqual(list_pending_conflicts(self.store), [])
+
 
 if __name__ == "__main__":
     unittest.main()

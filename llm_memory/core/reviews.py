@@ -23,6 +23,7 @@ from .conflict_reviews import (
     count_pending_conflicts,
     decide_conflict,
     list_pending_conflicts,
+    reject_all_conflicts,
     resolve_all_conflicts_default,
 )
 from .governance import active_blocked_terms
@@ -457,5 +458,6 @@ __all__ = [
     "decide_review",
     "decide_conflict",
     "approve_all_reviews",
+    "reject_all_conflicts",
     "resolve_all_conflicts_default",
 ]
