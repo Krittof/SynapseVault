@@ -223,8 +223,6 @@ class AdaptiveRetriever:
                     exact += 1.5 * (hits / len(q_ids))
             raw_score = bm25 + exact
             if raw_score > 0.0:
-                if project_boost_scope and row.get("scope") == project_boost_scope:
-                    raw_score *= PROJECT_SCOPE_BOOST
                 maxsim = clause_maxsim_score(q_norm, q_set, q_ids, row["content"], row.get("search_terms") or [])
                 scored.append((row, raw_score, maxsim))
 

@@ -187,10 +187,16 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         for h in hits:
             prefix = "PINNED " if h.get("slot_type") == "guaranteed" else ""
             auth = h.get("source_authority", "agent_inferred")
-            provenance = f"#{h.get('id')} v{h.get('version', 1)} {h.get('scope', 'personal')}/{h.get('kind', 'episode')} @{h.get('machine', 'local')}/{h.get('source_client', 'manual')} auth={auth}"
+            topic = str(h.get("topic") or "").strip()
+            topic_part = f" topic={topic}" if topic else ""
+            provenance = f"#{h.get('id')} v{h.get('version', 1)} {h.get('scope', 'personal')}/{h.get('kind', 'episode')}{topic_part} @{h.get('machine', 'local')}/{h.get('source_client', 'manual')} auth={auth}"
             hints = h.get("contradiction_hints") or []
             warn = f" [CONFLICT with={hints}]" if hints else ""
-            lines.append(f"- [{prefix}{provenance}]{warn} {str(h.get('content') or '')[:320]}")
+            txt = str(h.get("content") or "")[:320]
+            full_len = int(h.get("full_len") or len(txt))
+            if full_len > len(txt):
+                txt = f"{txt}… [+{full_len - len(txt)} chars; call memory_get(memory_ids=[{h.get('id')}]) for full steps]"
+            lines.append(f"- [{prefix}{provenance}]{warn} {txt}")
         lines.append("</long_term_memory_context>")
         block = "\n".join(lines)
         if args.format == "antigravity-json":

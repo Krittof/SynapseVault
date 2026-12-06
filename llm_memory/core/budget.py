@@ -36,9 +36,9 @@ RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
         "min_ratio_to_top": 0.50,
     },
     "balanced": {
-        "limit": 4,
-        "max_guaranteed": 1,
-        "max_chars": 1400,
+        "limit": 5,
+        "max_guaranteed": 2,
+        "max_chars": 1650,
         "mmr": True,
         "mmr_lambda": 0.72,
         "adaptive": True,
@@ -47,7 +47,7 @@ RECALL_BUDGET_PRESETS: dict[str, dict[str, Any]] = {
     },
     "deep": {
         "limit": 8,
-        "max_guaranteed": 2,
+        "max_guaranteed": 3,
         "max_chars": 3200,
         "mmr": True,
         "mmr_lambda": 0.78,

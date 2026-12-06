@@ -263,6 +263,7 @@ def format_recall_line(
     *,
     slot_type: str = "dynamic",
     max_item_chars: int = 360,
+    include_expand_hint: bool = True,
 ) -> str:
     """Format a single injected recall bullet with provenance, authority tier, and conflict cue."""
     mid = int(item["id"])
@@ -270,12 +271,19 @@ def format_recall_line(
     auth = str(item.get("source_authority") or "agent_inferred")
     scope = str(item.get("scope") or "personal")
     kind = str(item.get("kind") or "episode")
+    topic = str(item.get("topic") or "").strip()
     machine = str(item.get("machine") or "local")
     client = str(item.get("source_client") or "manual")
-    tag = f"[{prefix}#{mid} v{item.get('version', 1)} {scope}/{kind} @{machine}/{client} auth={auth}]"
+    topic_part = f" topic={topic}" if topic else ""
+    tag = f"[{prefix}#{mid} v{item.get('version', 1)} {scope}/{kind}{topic_part} @{machine}/{client} auth={auth}]"
     hints = item.get("contradiction_hints") or []
     warn = f" [CONFLICT with={hints}]" if hints else ""
-    content = str(item.get("content") or "")[:max_item_chars]
+    raw_content = str(item.get("content") or "")
+    item_cap = min(max_item_chars, 240) if slot_type == "guaranteed" else max_item_chars
+    content = raw_content[:item_cap]
+    if include_expand_hint and len(raw_content) > item_cap:
+        rem = len(raw_content) - item_cap
+        content = f"{content}… [+{rem} chars; call memory_get(memory_ids=[{mid}]) for full steps]"
     return f"- {tag}{warn} {content}"
 
 
@@ -313,18 +321,23 @@ def assemble_recall_packet_entries(
         slot_type = str(item.get("slot_type") or "dynamic")
         line = format_recall_line(item, slot_type=slot_type, max_item_chars=max_item_chars)
         if used_chars + len(line) + 1 > eff_chars:
-            if slot_type == "guaranteed" and not kept:
-                line = line[: max(80, eff_chars - used_chars - 1)]
+            avail = eff_chars - used_chars - 1
+            if slot_type == "guaranteed" and (not kept or avail >= 90):
+                line = line[: max(80, avail)]
             else:
                 break
         lines.append(line)
         used_chars += len(line) + 1
+        raw_content = str(item.get("content") or "")
+        item_cap = min(max_item_chars, 240) if slot_type == "guaranteed" else max_item_chars
         entry = {
             "id": int(item["id"]), "version": item["version"], "suppressed_revision": item["suppressed_revision"],
-            "scope": item["scope"], "kind": item["kind"], "source_authority": item.get("source_authority", "agent_inferred"),
+            "scope": item["scope"], "kind": item["kind"], "topic": str(item.get("topic") or ""),
+            "source_authority": item.get("source_authority", "agent_inferred"),
             "score": item.get("score"), "match_channel": item.get("match_channel"), "slot_type": slot_type,
             "contradiction_hints": item.get("contradiction_hints") or [],
-            "content": str(item.get("content") or "")[:max_item_chars],
+            "content": raw_content[:item_cap],
+            "full_len": len(raw_content),
             "machine": item.get("machine", "local"), "source_client": item.get("source_client", "manual"),
         }
         kept.append(entry)

@@ -335,11 +335,11 @@ class TestV11ModularUpgrades(unittest.TestCase):
         t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         t.start()
         try:
-            # 1. Default global budget is balanced (limit=4)
+            # 1. Default global budget is balanced (limit=5, max_guaranteed=2)
             st, cur_cfg = _http_json(origin, "GET", "/v1/config/recall-budget", token=admin_tok)
             self.assertEqual(st, 200)
             self.assertEqual(cur_cfg["data"]["recall_budget"]["preset"], "balanced")
-            self.assertEqual(cur_cfg["data"]["recall_budget"]["limit"], 4)
+            self.assertEqual(cur_cfg["data"]["recall_budget"]["limit"], 5)
 
             # 2. Switch global budget to deep (limit=8, 2 pinned, 3200 chars) + give cursor lean override (limit=3)
             st, upd = _http_json(

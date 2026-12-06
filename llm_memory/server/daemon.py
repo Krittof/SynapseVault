@@ -290,7 +290,7 @@ class MemoryDaemonServer(ThreadingHTTPServer):
 
         self.batch = BatchRemediationService(store, self.relations)
         self.dsh = DshCompatBridge(store, self.retriever, self.inbox)
-        self.automation = AutomationManager(store, self.inbox)
+        self.automation = AutomationManager(store, self.inbox, retriever=self.retriever)
         self.updater = UpdateManager(store.db_path.parent, current_version=__version__)
         self._restart_requested = False
         self._allow_restart = False

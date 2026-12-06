@@ -124,8 +124,28 @@ def select_guaranteed_slots(
 
     eligible = [r for r in rows if _priority(r)[0] > 0]
     eligible.sort(key=_priority, reverse=True)
+
+    # Fair bucket allocation with slot borrowing: when inside an active project and cap >= 2,
+    # reserve 1 slot for top project-pinned (bucket 3) and 1 slot for top global-pinned (bucket 2),
+    # then fill remaining slots by priority (unused side's slot is automatically borrowed).
+    chosen: list[dict[str, Any]] = []
+    chosen_ids: set[int] = set()
+    if project_scope and cap >= 2:
+        top_proj = next((r for r in eligible if _priority(r)[0] == 3), None)
+        top_glob = next((r for r in eligible if _priority(r)[0] == 2), None)
+        for pick in (top_proj, top_glob):
+            if pick is not None and int(pick["id"]) not in chosen_ids and len(chosen) < cap:
+                chosen.append(pick)
+                chosen_ids.add(int(pick["id"]))
+    for row in eligible:
+        if len(chosen) >= cap:
+            break
+        if int(row["id"]) not in chosen_ids:
+            chosen.append(row)
+            chosen_ids.add(int(row["id"]))
+
     selected: list[dict[str, Any]] = []
-    for row in eligible[:cap]:
+    for row in chosen[:cap]:
         item = dict(row)
         item["slot_type"] = "guaranteed"
         item.setdefault("match_channel", "guaranteed_pinned" if row.get("pinned") else "guaranteed_persona")

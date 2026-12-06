@@ -19,7 +19,16 @@ import threading
 import time
 from typing import Any, Callable
 
+from .automation_config import (
+    _LOCAL_HOSTS,
+    default_automation_config,
+    load_automation_config,
+    normalize_chat_url as _normalize_chat_url,
+    normalize_roots as _normalize_roots,
+    save_automation_config,
+)
 from .batch_ops import record_external_batch
+from .continuity import build_batch_recall_query
 from .curation_rules import (
     AUTO_PROMOTE_MODES,
     CURATOR_SYSTEM_PROMPT,
@@ -29,110 +38,10 @@ from .curation_rules import (
 )
 from .governance import active_blocked_terms, is_record_included, load_governance
 from .inbox import InboxService
-from .platform_paths import CONFIG_VERSION, load_protected_bytes, save_protected_bytes
+from .platform_paths import CONFIG_VERSION
 from .reviews import stage_curated_batch_candidates
 from .store import KINDS, MemoryStore
 from .validators import env_scope_for_machine
-
-_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-
-def _automation_config_path(db_path: Path) -> Path:
-    suffix = ".dpapi" if os.name == "nt" else ".json"
-    return db_path.parent / f"automation_config{suffix}"
-
-
-def default_automation_config() -> dict[str, Any]:
-    return {
-        "config_version": CONFIG_VERSION,
-        "auto_watch_enabled": False,
-        "watch_interval_s": 60,
-        "watch_agents": [],
-        "extra_scan_roots": [],
-        "llm_curate_enabled": False,
-        "llm_url": "",
-        "llm_model": "",
-        "llm_api_key": "",
-        "llm_timeout_s": 30.0,
-        "curate_interval_s": 120,
-        "auto_promote_mode": "auto",
-    }
-
-
-def _normalize_roots(raw_roots: Any) -> list[dict[str, str]]:
-    out: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    if not isinstance(raw_roots, list):
-        return out
-    for item in raw_roots:
-        if not isinstance(item, dict):
-            continue
-        ag = str(item.get("agent") or "custom").strip().lower() or "custom"
-        path = str(item.get("path") or "").strip()
-        if not path:
-            continue
-        key = (ag, path.casefold())
-        if key not in seen:
-            seen.add(key)
-            out.append({"agent": ag, "path": path})
-    return out[:32]
-
-
-def load_automation_config(db_path: Path) -> dict[str, Any]:
-    cfg = default_automation_config()
-    raw = load_protected_bytes(_automation_config_path(db_path))
-    if not raw:
-        return cfg
-    try:
-        parsed = json.loads(raw.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            return cfg
-        for k in ("auto_watch_enabled", "llm_curate_enabled"):
-            if k in parsed:
-                cfg[k] = bool(parsed[k])
-        for k in ("llm_url", "llm_model", "llm_api_key"):
-            if k in parsed and parsed[k] is not None:
-                cfg[k] = str(parsed[k]).strip()
-        cfg["watch_interval_s"] = max(15, min(int(parsed.get("watch_interval_s") or 60), 3600))
-        cfg["curate_interval_s"] = max(30, min(int(parsed.get("curate_interval_s") or 120), 3600))
-        cfg["llm_timeout_s"] = max(5.0, min(float(parsed.get("llm_timeout_s") or 30.0), 120.0))
-        if isinstance(parsed.get("watch_agents"), list):
-            cfg["watch_agents"] = [str(x).strip().lower() for x in parsed["watch_agents"] if str(x).strip()][:20]
-        cfg["extra_scan_roots"] = _normalize_roots(parsed.get("extra_scan_roots"))
-        apm = str(parsed.get("auto_promote_mode") or "auto").strip().lower()
-        cfg["auto_promote_mode"] = apm if apm in AUTO_PROMOTE_MODES else "auto"
-        cfg["config_version"] = CONFIG_VERSION
-        return cfg
-    except Exception:
-        return cfg
-
-
-def save_automation_config(db_path: Path, cfg: dict[str, Any]) -> None:
-    copy = dict(cfg)
-    copy["config_version"] = CONFIG_VERSION
-    save_protected_bytes(
-        _automation_config_path(db_path),
-        json.dumps(copy, ensure_ascii=False, indent=2).encode("utf-8"),
-    )
-
-
-def _normalize_chat_url(raw_url: str) -> str:
-    url = str(raw_url or "").strip().rstrip("/")
-    if not url:
-        return ""
-    import urllib.parse
-
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError("llm_url must use http:// (loopback only) or https://")
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme == "http" and host not in _LOCAL_HOSTS:
-        raise ValueError("Plain http:// llm_url is restricted to loopback hosts; use https:// for remote APIs")
-    if url.endswith("/chat/completions"):
-        return url
-    if url.endswith("/v1"):
-        return f"{url}/chat/completions"
-    return url
 
 
 def _call_chat_completions(
@@ -199,10 +108,12 @@ class AutomationManager:
         store: MemoryStore,
         inbox: InboxService,
         *,
+        retriever: Any | None = None,
         on_committed: Callable[[], None] | None = None,
     ) -> None:
         self.store = store
         self.inbox = inbox
+        self._retriever = retriever
         self._on_committed = on_committed
         self._lock = threading.RLock()
         self._cfg = load_automation_config(store.db_path)
@@ -390,6 +301,48 @@ class AutomationManager:
             self._status["last_error"] = ""
         return res
 
+    def _select_curator_context(
+        self, sc: str, env_sc: str, m_events: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Retrieve relevant historical memories for the current inbox batch without polluting hit_count."""
+        query = build_batch_recall_query(m_events, max_chars=400)
+        targets: list[tuple[str, int]] = [(sc, 15)]
+        if sc != "personal":
+            targets.append(("personal", 8))
+        if sc != env_sc:
+            targets.append((env_sc, 8))
+
+        ephemeral = None
+        ret = self._retriever
+        if ret is None and query:
+            from .retrieval import AdaptiveRetriever
+
+            ephemeral = AdaptiveRetriever(self.store)
+            ret = ephemeral
+        out: list[dict[str, Any]] = []
+        seen: set[int] = set()
+        try:
+            for target_sc, lim in targets:
+                if ret is not None and query:
+                    res = ret.search(
+                        query, scope=target_sc, include_personal=False, limit=lim,
+                        skip_small_talk=False, mmr=False, adaptive=False, record_trace=False,
+                    )
+                    for row in res.get("results") or []:
+                        mid = int(row["id"])
+                        if mid not in seen:
+                            seen.add(mid)
+                            out.append(row)
+                for row in self.store.list_memories(scope=target_sc, limit=3 if (ret and query) else lim):
+                    mid = int(row["id"])
+                    if mid not in seen:
+                        seen.add(mid)
+                        out.append(row)
+        finally:
+            if ephemeral is not None:
+                ephemeral.close()
+        return out
+
     def run_curate_once(self, *, scope: str | None = None, max_items: int = 12) -> dict[str, Any]:
         if self.store.is_paused():
             return {"skipped": True, "reason": "paused", "created_memories": 0, "consolidated": 0}
@@ -439,10 +392,7 @@ class AutomationManager:
                 for batch_machine, m_events in by_machine.items():
                     all_ids = [int(e["id"]) for e in m_events]
                     env_sc = env_scope_for_machine(batch_machine)
-                    existing = self.store.list_memories(scope=sc, limit=15)
-                    existing_personal = self.store.list_memories(scope="personal", limit=8) if sc != "personal" else []
-                    existing_env = self.store.list_memories(scope=env_sc, limit=8) if sc != env_sc else []
-                    context_mems = [*existing[:15], *existing_personal[:8], *existing_env[:8]]
+                    context_mems = self._select_curator_context(sc, env_sc, m_events)
                     allowed_existing_ids = {int(m["id"]) for m in context_mems}
                     hv_ids = {int(m["id"]) for m in context_mems if m.get("source_authority") == "human_verified"}
                     ex_scopes = {int(m["id"]): str(m["scope"]) for m in context_mems}

@@ -448,93 +448,9 @@ class BatchRemediationService:
 
     def rollback_batch(self, batch_id: str, *, actor: str = "admin") -> dict[str, Any]:
         """Atomically & field-scoped revert a recorded batch inside one BEGIN IMMEDIATE transaction."""
-        bid, now, evict_ids, reverted = validate_label(batch_id, "batch_id"), utc_now(), [], 0
-        with self.store.db.write() as conn:
-            row = conn.execute("SELECT * FROM batch_audit_log WHERE batch_id=?", (bid,)).fetchone()
-            if row is None:
-                raise NotFoundError(f"Batch '{bid}' not found")
-            if row["rolled_back_at"]:
-                raise ConflictError(f"Batch '{bid}' was already rolled back at {row['rolled_back_at']}")
-            act = str(row["action"])
-            if act == "forget":
-                raise ConflictError("Permanent `forget` batches cannot be rolled back (tombstones are permanent)")
+        from .batch_rollback import execute_rollback_batch
 
-            before_snaps = json.loads(row["before_state"] or "[]")
-            after_ids = json.loads(row["after_ids"] or "[]")
-
-            if act == "supersede":
-                for snap in before_snaps:
-                    rid = snap.get("relation_id")
-                    if type(rid) is not int or rid < 1:
-                        continue
-                    if snap.get("created_new", True):
-                        c = conn.execute("DELETE FROM memory_relations WHERE id=?", (rid,))
-                    else:
-                        c = conn.execute("UPDATE memory_relations SET confirmed=? WHERE id=?", (int(snap.get("prev_confirmed", 1)), rid))
-                    if c.rowcount > 0:
-                        self.store.db.bump_revision(conn)
-                        reverted += 1
-            elif act in ("auto_curate", "approve_env_reviews"):
-                for mid in after_ids:
-                    cur = conn.execute("SELECT * FROM memories WHERE id=? AND status='active'", (int(mid),)).fetchone()
-                    if cur is None or cur["kind"] == "persona":
-                        continue
-                    rev = self.store.db.bump_revision(conn)
-                    conn.execute("UPDATE memories SET suppressed=1, suppressed_revision=suppressed_revision+1, updated_rev=?, updated_at=? WHERE id=?", (rev, now, int(mid)))
-                    _log_rev(conn, int(mid), int(cur["version"]), f"rollback:{bid}", cur["content"], cur["search_terms"], actor, now)
-                    reverted += 1
-                if act == "approve_env_reviews":
-                    restored_ev = 0
-                    for snap in before_snaps:
-                        eid = snap.get("inbox_id")
-                        if type(eid) is int and eid > 0:
-                            c = conn.execute("UPDATE inbox_events SET status='pending', claim_token=NULL, updated_at=? WHERE id=? AND status='consolidated'", (now, eid))
-                            restored_ev += int(c.rowcount or 0)
-                    if restored_ev > 0 and reverted == 0:
-                        self.store.db.bump_revision(conn)
-                        reverted = restored_ev
-            else:
-                for snap in before_snaps:
-                    mid = int(snap["id"])
-                    cur = conn.execute("SELECT * FROM memories WHERE id=? AND status='active'", (mid,)).fetchone()
-                    if cur is None:
-                        continue
-                    if act == "move_scope":
-                        t_sc = snap["scope"]
-                        if conn.execute("SELECT 1 FROM memory_tombstones WHERE scope=? AND content_sha256=?", (t_sc, cur["content_sha256"])).fetchone() or conn.execute("SELECT 1 FROM memories WHERE scope=? AND content_sha256=? AND status='active' AND id != ?", (t_sc, cur["content_sha256"], mid)).fetchone():
-                            continue
-                        rev = self.store.db.bump_revision(conn)
-                        conn.execute("UPDATE memories SET scope=?, updated_rev=?, updated_at=? WHERE id=?", (t_sc, rev, now, mid))
-                    elif act == "reclassify":
-                        if snap["kind"] == "persona" and int(cur["suppressed"]) == 1:
-                            continue
-                        rev = self.store.db.bump_revision(conn)
-                        conn.execute("UPDATE memories SET kind=?, topic=?, source_authority=?, importance=?, updated_rev=?, updated_at=? WHERE id=?", (snap["kind"], snap["topic"], snap["source_authority"], float(snap["importance"]), rev, now, mid))
-                    elif act in ("suppress", "restore"):
-                        want_sup = 1 if snap.get("suppressed") else 0
-                        if want_sup == 1 and cur["kind"] == "persona":
-                            continue
-                        rev = self.store.db.bump_revision(conn)
-                        conn.execute("UPDATE memories SET suppressed=?, suppressed_revision=suppressed_revision+1, updated_rev=?, updated_at=? WHERE id=?", (want_sup, rev, now, mid))
-                    elif act == "replace":
-                        orig_sha = sha256_text(snap["content"])
-                        if conn.execute("SELECT 1 FROM memory_tombstones WHERE scope=? AND content_sha256=?", (cur["scope"], orig_sha)).fetchone() or conn.execute("SELECT 1 FROM memories WHERE scope=? AND content_sha256=? AND status='active' AND id != ?", (cur["scope"], orig_sha, mid)).fetchone():
-                            continue
-                        rev = self.store.db.bump_revision(conn)
-                        new_ver = int(cur["version"]) + 1
-                        conn.execute("UPDATE memories SET content=?, content_sha256=?, version=?, updated_rev=?, updated_at=? WHERE id=?", (snap["content"], orig_sha, new_ver, rev, now, mid))
-                        conn.execute("DELETE FROM embedding_cache WHERE memory_id=?", (mid,))
-                        evict_ids.append(mid)
-                    else:
-                        continue
-                    up = conn.execute("SELECT version, content, search_terms FROM memories WHERE id=?", (mid,)).fetchone()
-                    _log_rev(conn, mid, int(up["version"]), f"rollback:{bid}", up["content"], up["search_terms"], actor, now)
-                    reverted += 1
-
-            conn.execute("UPDATE batch_audit_log SET rolled_back_at=? WHERE batch_id=?", (now, bid))
-        for mid in evict_ids:
-            self.store.vectors.evict_memory(mid)
-        return {"batch_id": bid, "action": act, "reverted": reverted, "rolled_back_at": now, "global_revision": self.store.global_revision()}
+        return execute_rollback_batch(self.store, batch_id, actor=actor)
 
 
 __all__ = ["BATCH_ACTIONS", "reclassify_memory", "promote_memory_to_global", "record_external_batch", "BatchRemediationService"]

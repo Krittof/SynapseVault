@@ -125,13 +125,24 @@ def clause_maxsim_score(
     return round(best, 4)
 
 
+def _polarity(norm_text: str) -> tuple[bool, bool]:
+    has_neg = any(c in norm_text for c in _NEG_CUES)
+    stripped = norm_text
+    if has_neg:
+        for cue in _NEG_CUES:
+            if cue in stripped:
+                stripped = stripped.replace(cue, " ")
+    has_pos = any(c in stripped for c in _POS_CUES)
+    return (has_pos, has_neg)
+
+
 def detect_contradictions(results: list[dict[str, Any]]) -> None:
     n = len(results)
     if n < 2:
         return
     norms = [normalize_text(r["content"]) for r in results]
     tok_sets = [{t for t in tokenize(nm) if t not in _STOP_TOKENS} for nm in norms]
-    pols = [(any(c in nm for c in _POS_CUES), any(c in nm for c in _NEG_CUES)) for nm in norms]
+    pols = [_polarity(nm) for nm in norms]
     for i in range(n):
         conflicts: list[int] = []
         for j in range(n):
