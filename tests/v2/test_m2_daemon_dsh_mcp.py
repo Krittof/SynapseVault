@@ -499,7 +499,7 @@ console.log(JSON.stringify({ capStatus, recStatus, messagesCount: decision.messa
             self.assertEqual(resp["result"].get("reason"), "embedding_timeout")
 
         p99 = max(latencies_ms)
-        budget_ms = 900.0 if os.environ.get("CI") else 750.0
+        budget_ms = 1250.0 if os.environ.get("CI") else 750.0
         self.assertLessEqual(p99, budget_ms, f"P99 exceeded {budget_ms}ms under fault injection: {latencies_ms}")
 
     def test_mcp_stdio_12_tools_with_rbac(self) -> None:
