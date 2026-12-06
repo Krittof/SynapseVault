@@ -390,7 +390,7 @@ class AutomationManager:
             self._status["last_error"] = ""
         return res
 
-    def run_curate_once(self, *, scope: str | None = None, max_items: int = 20) -> dict[str, Any]:
+    def run_curate_once(self, *, scope: str | None = None, max_items: int = 12) -> dict[str, Any]:
         if self.store.is_paused():
             return {"skipped": True, "reason": "paused", "created_memories": 0, "consolidated": 0}
         with self._lock:
@@ -454,7 +454,7 @@ class AutomationManager:
                     raw_reply = _call_chat_completions(
                         url=url, model=model, api_key=api_key,
                         messages=[{"role": "system", "content": CURATOR_SYSTEM_PROMPT}, {"role": "user", "content": user_prompt}],
-                        timeout_s=timeout_s, max_tokens=1600,
+                        timeout_s=max(timeout_s, 45.0), max_tokens=4096,
                     )
                     parsed = _parse_json_object(raw_reply)
                     raw_skips = parsed.get("skip_inbox_ids") if isinstance(parsed.get("skip_inbox_ids"), list) else []
