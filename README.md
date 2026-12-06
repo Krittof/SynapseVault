@@ -27,7 +27,7 @@ Stop repeating your preferences, architecture decisions, and debugging lessons e
 | **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes | 1-click write `~/.cursor/mcp.json` + Hook |
 | **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes | 1-click write `cordis.patch.yml` |
 | **OpenAI Codex** | **Rule-driven** *(no native per-turn prompt hook yet)* — hard-trigger `AGENTS.md` template (`memory_index` ~15 tokens/item) | Yes | Yes *(Auto-Watch fallback)* | 1-click write `~/.codex/config.toml` + copy `AGENTS.md` rule |
-| **WorkBuddy (Tencent)** | **On-demand MCP** | Yes | Planned | 1-click write `~/.workbuddy/mcp.json`, then click **Trust** in WorkBuddy Custom Connectors (`21/21` tools) |
+| **WorkBuddy (Tencent)** | **On-demand MCP** | Yes | Yes | 1-click write `~/.workbuddy/mcp.json`, then click **Trust** in WorkBuddy Custom Connectors (`21/21` tools) |
 | **Doubao Desktop** | **On-demand MCP** | Yes | In-chat `memory_capture` | Add Custom Connector (`STDIO`) under Work Mode -> Plugins -> `+ Add` |
 
 - **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.

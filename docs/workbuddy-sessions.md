@@ -6,6 +6,8 @@ WorkBuddy stores one JSONL file per conversation:
 ~/.workbuddy/projects/<project-dir>/<uuid>.jsonl
 ```
 
+Override the default root via `WORKBUDDY_HOME` (pointing to either `~/.workbuddy` or `~/.workbuddy/projects`) or `extra_scan_roots` (`{"agent": "workbuddy", "path": "..."}`).
+
 Only **depth 1** is a real conversation. Skip:
 
 - `subagents/` (sub-agent transcripts)
@@ -39,7 +41,9 @@ turns are ingested, this mainly affects any future transcript import.
 `<message_quote>`, `<panel_tabs>`, `<user_references>`, `<attached_files>`.
 Some are truncated at EOF and never closed — match `…</tag>` **or end-of-text**.
 
-## Obsidian plugin sessions
+## Obsidian plugin sessions (future / external push adapter)
+
+*(Not currently scanned by `session_scanner.py` — documented for future plugin/push integration.)*
 
 The Obsidian plugin *WorkBuddy AI+* does **not** write JSONL. Its conversations live in
 
@@ -52,9 +56,10 @@ The Obsidian plugin *WorkBuddy AI+* does **not** write JSONL. Its conversations 
 Each message is `{id, role, text, createdAt}`. To ingest them either poll this file or push
 from the plugin. Pushing is preferred: it is per-message and near-instant.
 
-## Idempotency key
+## Idempotency & deduplication
 
-Use `<agent>:<session_id>:<turn_index>`; when a turn is split for size, append `:p<N>`.
-The capture endpoint deduplicates on the
-`(content, scope, source_client, machine, session_ref)` tuple, so a stable key avoids
-re-ingesting the same turn after a restart.
+`session_scanner.py` assigns each discovered session a stable `session_ref` (`workbuddy:<16-hex-path-hash>`)
+and enqueues each turn with `event_key = "<session_ref>:<turn_index>"` (truncating oversized turns at 1,800 chars).
+`InboxService.enqueue()` deduplicates on the `(scope, source_client, machine, session_ref, event_key)` tuple
+(falling back to `sha256(content)[:24]` as `event_key` when omitted), so re-scanning or incremental watching
+never re-ingests already-captured turns.

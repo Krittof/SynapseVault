@@ -4,7 +4,7 @@
  */
 import { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, copyText, el, friendlyError, getAgentModes, helpIcon, showToast, state, t } from './api.js';
 
-const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh']);
+const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh', 'workbuddy']);
 
 function roleLabel(role, zh) {
   if (role === 'reader') return zh ? '只读（仅查询）' : 'Reader (read-only)';

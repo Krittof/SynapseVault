@@ -18,7 +18,7 @@
 | **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 | 控制台一键写入 `~/.cursor/mcp.json` + Hook |
 | **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 | 控制台一键写入 `cordis.patch.yml` |
 | **OpenAI Codex** | **规则驱动** *（暂无原生逐轮 Hook）* — 控制台提供硬触发 `AGENTS.md` 模板（轻调 `memory_index` ~15 Token/条） | 支持 | 支持 *（自动监听兜底）* | 一键写入 `~/.codex/config.toml` + 复制规则模板 |
-| **WorkBuddy（腾讯）** | **MCP 按需主动调用** | 支持 | 规划中 | 控制台一键写入 `~/.workbuddy/mcp.json`，在 WorkBuddy「自定义连接器」点 **「信任」** 即启用 `21/21` 工具 |
+| **WorkBuddy（腾讯）** | **MCP 按需主动调用** | 支持 | 支持 | 控制台一键写入 `~/.workbuddy/mcp.json`，在 WorkBuddy「自定义连接器」点 **「信任」** 即启用 `21/21` 工具 |
 | **豆包桌面端 (Doubao)** | **MCP 按需主动调用** | 支持 | 对话内 `memory_capture` | 在豆包「工作 → 插件 → `+ 添加` → 新建自定义连接器 (`STDIO`)」填入命令/参数/Token 保存即可 |
 
 - **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。

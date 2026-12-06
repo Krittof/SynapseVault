@@ -4,7 +4,7 @@ Pure Python 3.11+ stdlib, zero hardcoded private paths.
 Adapts to diverse user installations via:
 1. Standard OS paths (Windows %APPDATA%/%LOCALAPPDATA%, macOS ~/Library, Linux ~/.config/$XDG_CONFIG_HOME)
 2. Environment variable overrides (ANTIGRAVITY_HOME, GEMINI_HOME, CODEX_HOME, DSH_HOME,
-   CURSOR_HOME, CURSOR_DATA_DIR, CLAUDE_CONFIG_DIR)
+   CURSOR_HOME, CURSOR_DATA_DIR, CLAUDE_CONFIG_DIR, WORKBUDDY_HOME)
 3. Persistent user-configured extra scan roots (`extra_scan_roots`: [{agent, path}])
 """
 
@@ -23,13 +23,13 @@ from .inbox import InboxService
 from .policy import ContentBlockedError, assert_content_safe
 from .session_extractors import (
     extract_antigravity,
-    extract_workbuddy,
     extract_codex,
     extract_cursor_jsonl,
     extract_dsh,
     extract_generic_file,
     read_cursor_vscdb_sessions,
 )
+from .session_extractors_workbuddy import extract_workbuddy
 from .store import MemoryStore, slugify_workspace
 
 
@@ -131,9 +131,9 @@ def _resolve_agent_roots(extra_roots: list[dict[str, str]] | None = None) -> dic
 
     wb: list[Path] = []
     if os.environ.get("WORKBUDDY_HOME", "").strip():
-        wb.append(Path(os.environ["WORKBUDDY_HOME"].strip()).expanduser() / "projects")
+        wb.append(Path(os.environ["WORKBUDDY_HOME"].strip()).expanduser())
     else:
-        wb.append(home / ".workbuddy" / "projects")
+        wb.append(home / ".workbuddy")
 
     mapping: dict[str, list[Path]] = {
         "workbuddy": wb,
@@ -256,14 +256,24 @@ def _collect_candidates(
     # 4.5 WorkBuddy (projects/<project-dir>/<uuid>.jsonl, depth=1 only)
     wb_files: list[Path] = []
     for root in roots_by_agent.get("workbuddy", []):
-        if root.is_dir():
-            for p in root.glob("*/*.jsonl"):
-                if "subagents" not in p.parts and "tool-results" not in p.parts:
-                    wb_files.append(p)
-    wb_files = _dedup_paths(wb_files)
-    wb_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in wb_files[:limit_per_agent]:
-        found.append(SessionCandidate("workbuddy", p, mtime=p.stat().st_mtime))
+        pr = root / "projects" if (root / "projects").is_dir() else root
+        if not pr.is_dir():
+            continue
+        for p in pr.glob("*/*.jsonl"):
+            if not p.is_file():
+                continue
+            rel_parts = {part.casefold() for part in p.relative_to(pr).parts}
+            if "subagents" not in rel_parts and "tool-results" not in rel_parts:
+                wb_files.append(p)
+    wb_dated: list[tuple[float, Path]] = []
+    for p in _dedup_paths(wb_files):
+        try:
+            wb_dated.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    wb_dated.sort(key=lambda item: item[0], reverse=True)
+    for mtime, p in wb_dated[:limit_per_agent]:
+        found.append(SessionCandidate("workbuddy", p, mtime=mtime))
 
     # 5. Claude Code / Desktop
     claude_files: list[Path] = []
