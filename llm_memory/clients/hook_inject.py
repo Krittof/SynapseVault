@@ -74,36 +74,84 @@ def _mark_injected_this_turn(cache_path: Path, conv_id: str, query_hash: str) ->
     try:
         data: dict[str, str] = {}
         if cache_path.is_file():
-            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = {str(k): str(v) for k, v in loaded.items()}
+            try:
+                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = {str(k): str(v) for k, v in loaded.items()}
+            except (OSError, ValueError):
+                data = {}
         data.pop(conv_id, None)
         data[conv_id] = query_hash
         if len(data) > _DEDUP_MAX_ENTRIES:
             for old_k in list(data.keys())[:-_DEDUP_MAX_ENTRIES]:
                 data.pop(old_k, None)
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_suffix(".json.tmp")
+        tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, cache_path)
     except OSError:
         pass
 
 
+def _extract_text_val(val: Any, *, _depth: int = 0) -> str:
+    if _depth > 8:
+        return ""
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, dict):
+        for k in ("text", "content", "prompt", "query", "input", "message"):
+            sub = _extract_text_val(val.get(k), _depth=_depth + 1)
+            if sub:
+                return sub
+        return ""
+    if isinstance(val, list):
+        parts = [_extract_text_val(it, _depth=_depth + 1) for it in val]
+        return "\n".join(p for p in parts if p).strip()
+    return ""
+
+
+def _extract_prompt(payload: dict[str, Any]) -> str:
+    for key in ("lastUserInput", "prompt", "user_prompt", "query", "input", "message", "text"):
+        txt = _extract_text_val(payload.get(key))
+        if txt:
+            return txt
+    return ""
+
+
+def register_hook_inject_args(parser: argparse.ArgumentParser, *, include_data_dir: bool = False) -> None:
+    """Register shared CLI arguments for both `cli hook-inject` and `python -m llm_memory.clients.hook_inject`."""
+    from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT
+
+    if include_data_dir:
+        parser.add_argument("--data-dir", default=os.environ.get("LLM_MEMORY_DATA_DIR") or None)
+    parser.add_argument("--origin", default=os.environ.get("LLM_MEMORY_ORIGIN") or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
+    parser.add_argument("--token-file", default=None)
+    parser.add_argument("--format", choices=["text", "cursor-json", "antigravity-json", "claude-json"], default="text")
+    parser.add_argument("--prompt", default=None)
+    parser.add_argument("--cwd", default=None)
+    parser.add_argument("--limit", type=int, default=None, help="Override injected items (1..15; default uses server recall_budget)")
+    parser.add_argument("--guaranteed", type=int, default=None, help="Override pinned guardrail slots (0..5)")
+    parser.add_argument("--max-chars", type=int, default=None, help="Override character budget (240..8000)")
+    parser.add_argument("--mmr-lambda", type=float, default=None, help="Override MMR lambda (0.05..1.0)")
+    parser.add_argument("--no-mmr", action="store_true")
+    parser.add_argument("--timeout", type=float, default=0.7)
+
+
 def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
     """Fail-closed per-turn prompt hook helper (Claude UserPromptSubmit / Cursor beforeSubmitPrompt / Antigravity PreInvocation)."""
-    json_fmt = args.format in ("cursor-json", "antigravity-json")
+    json_fmt = args.format in ("cursor-json", "antigravity-json", "claude-json")
 
     def _empty() -> int:
         if json_fmt:
             sys.stdout.write("{}\n")
+            sys.stdout.flush()
         return 0
 
     try:
         for stream in (sys.stdin, sys.stdout):
             if hasattr(stream, "reconfigure"):
                 try:
-                    stream.reconfigure(encoding="utf-8")
+                    stream.reconfigure(encoding="utf-8", errors="replace")
                 except Exception:
                     pass
         raw_prompt = args.prompt
@@ -115,17 +163,11 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
                 try:
                     payload = json.loads(stdin_txt)
                     if isinstance(payload, dict):
-                        raw_prompt = str(
-                            payload.get("lastUserInput")
-                            or payload.get("prompt")
-                            or payload.get("user_prompt")
-                            or payload.get("message")
-                            or ""
-                        )
+                        raw_prompt = _extract_prompt(payload)
                         conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or payload.get("session_id") or "").strip()
                         if not cwd:
                             ws_paths = payload.get("workspacePaths")
-                            ws_first = str(ws_paths[0]) if isinstance(ws_paths, list) and ws_paths else ""
+                            ws_first = ws_paths[0] if isinstance(ws_paths, list) and ws_paths and isinstance(ws_paths[0], str) else ""
                             cwd = str(payload.get("cwd") or payload.get("workspace") or ws_first or "")
                     else:
                         raw_prompt = stdin_txt
@@ -210,8 +252,23 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         elif args.format == "cursor-json":
             sys.stdout.write(json.dumps({"additionalContext": block}, ensure_ascii=False) + "\n")
+        elif args.format == "claude-json":
+            out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": block}}
+            sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
         else:
             sys.stdout.write(block + "\n")
+        sys.stdout.flush()
         return 0
     except Exception:
         return _empty()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="SynapseVault fail-closed per-turn prompt hook helper")
+    register_hook_inject_args(parser, include_data_dir=True)
+    args = parser.parse_args(argv)
+    return run_hook_inject(args, getattr(args, "data_dir", None))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

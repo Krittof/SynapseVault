@@ -229,19 +229,10 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
     p_hk = sub.add_parser("hook-inject", help="Fail-closed per-turn memory recall helper for Agent prompt hooks")
     from .cli_reflect import register_reflect_cli
+    from .hook_inject import register_hook_inject_args
 
     register_reflect_cli(sub)
-    p_hk.add_argument("--origin", default=os.environ.get("LLM_MEMORY_ORIGIN") or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
-    p_hk.add_argument("--token-file", default=None)
-    p_hk.add_argument("--format", choices=["text", "cursor-json", "antigravity-json"], default="text")
-    p_hk.add_argument("--prompt", default=None)
-    p_hk.add_argument("--cwd", default=None)
-    p_hk.add_argument("--limit", type=int, default=None, help="Override injected items (1..15; default uses server recall_budget)")
-    p_hk.add_argument("--guaranteed", type=int, default=None, help="Override pinned guardrail slots (0..5)")
-    p_hk.add_argument("--max-chars", type=int, default=None, help="Override character budget (240..8000)")
-    p_hk.add_argument("--mmr-lambda", type=float, default=None, help="Override MMR lambda (0.05..1.0)")
-    p_hk.add_argument("--no-mmr", action="store_true")
-    p_hk.add_argument("--timeout", type=float, default=0.7)
+    register_hook_inject_args(p_hk)
 
     args = parser.parse_args(cleaned_argv)
     eff_data_dir = g_data_dir or args.data_dir

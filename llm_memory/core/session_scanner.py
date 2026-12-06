@@ -26,9 +26,9 @@ from .session_extractors import (
     extract_codex,
     extract_cursor_jsonl,
     extract_dsh,
-    extract_generic_file,
     read_cursor_vscdb_sessions,
 )
+from .session_extractors_generic import collect_custom_agent_files, extract_generic_file
 from .session_extractors_workbuddy import extract_workbuddy
 from .store import MemoryStore, slugify_workspace
 
@@ -159,9 +159,14 @@ def _collect_candidates(
     custom_dir: str | None = None,
     extra_roots: list[dict[str, str]] | None = None,
     limit_per_agent: int = 25,
-) -> tuple[list[SessionCandidate], dict[str, list[str]]]:
+) -> tuple[list[SessionCandidate], dict[str, list[str]], dict[str, list[dict[str, str]]]]:
     roots_by_agent = _resolve_agent_roots(extra_roots)
     if custom_dir and custom_dir.strip():
+        from .automation_config import _is_unsafe_scan_root
+
+        unsafe = _is_unsafe_scan_root(custom_dir.strip())
+        if unsafe:
+            raise ValueError(f"Unsafe custom_dir '{custom_dir.strip()}': {unsafe}")
         roots_by_agent.setdefault("custom", [])
         roots_by_agent["custom"] = _dedup_paths(roots_by_agent["custom"] + [Path(custom_dir.strip()).expanduser()])
 
@@ -286,26 +291,19 @@ def _collect_candidates(
     for p in claude_files[:limit_per_agent]:
         found.append(SessionCandidate("claude", p, mtime=p.stat().st_mtime))
 
-    # 6. Any custom / additional agents configured in extra_roots or custom_dir
+    # 6. Any custom / additional agents configured in extra_roots or custom_dir (bounded & noise-filtered)
     builtin = {"antigravity", "codex", "dsh", "cursor", "claude", "workbuddy"}
-    supported_exts = {".jsonl", ".ndjson", ".json", ".md", ".txt", ".zstd", ".zst", ".gz"}
+    scan_hints: dict[str, list[dict[str, str]]] = {}
     for ag, roots in roots_by_agent.items():
         if ag in builtin:
             continue
-        files: list[Path] = []
-        for root in roots:
-            if root.is_file() and root.suffix.lower() in supported_exts:
-                files.append(root)
-            elif root.is_dir():
-                for p in root.rglob("*"):
-                    if p.is_file() and p.suffix.lower() in supported_exts and "node_modules" not in p.parts:
-                        files.append(p)
-        files = _dedup_paths(files)
-        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        for p in files[:limit_per_agent]:
-            found.append(SessionCandidate(ag, p, mtime=p.stat().st_mtime))
+        picked, hints = collect_custom_agent_files(roots, limit=limit_per_agent)
+        if hints:
+            scan_hints[ag] = hints
+        for mtime, p in picked:
+            found.append(SessionCandidate(ag, p, mtime=mtime))
 
-    return found, detected_roots
+    return found, detected_roots, scan_hints
 
 
 def _extract_candidate(cand: SessionCandidate, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
@@ -331,10 +329,11 @@ def discover_local_sessions(
     extra_roots: list[dict[str, str]] | None = None,
     limit: int = 60,
     include_roots: bool = False,
-) -> list[dict[str, Any]] | tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    include_hints: bool = False,
+) -> Any:
     """Return human-readable metadata for local Agent sessions (strictly read-only)."""
     per_agent_cap = min(max(10, limit), 40)
-    cands, detected_roots = _collect_candidates(
+    cands, detected_roots, scan_hints = _collect_candidates(
         custom_dir=custom_dir,
         extra_roots=extra_roots,
         limit_per_agent=per_agent_cap,
@@ -367,6 +366,8 @@ def discover_local_sessions(
     for it in items:
         it.pop("mtime", None)
     trimmed = items[: max(1, min(int(limit), 160))]
+    if include_hints:
+        return trimmed, detected_roots, scan_hints
     if include_roots:
         return trimmed, detected_roots
     return trimmed
@@ -390,7 +391,7 @@ def import_selected_sessions(
     if not wanted:
         raise ValueError("No sessions selected")
 
-    cands, _roots = _collect_candidates(custom_dir=custom_dir, extra_roots=extra_roots, limit_per_agent=60)
+    cands, _roots, _hints = _collect_candidates(custom_dir=custom_dir, extra_roots=extra_roots, limit_per_agent=60)
     by_key = {_session_key(c.agent, c.path, c.virtual_id): c for c in cands}
     blocked_terms = active_blocked_terms(store)
 

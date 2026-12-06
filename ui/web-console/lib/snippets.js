@@ -268,8 +268,8 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
     mcpServers: {
       llm_memory: {
         command: py,
-        args: ['-m', 'llm_memory.clients.mcp_stdio', '--origin', origin],
-        env: { PYTHONPATH: repo, LLM_MEMORY_TOKEN: tok },
+        args: ['-m', 'llm_memory.clients.mcp_stdio'],
+        env: { LLM_MEMORY_ORIGIN: origin, LLM_MEMORY_TOKEN: tok, PYTHONPATH: repo },
       },
     },
   }, null, 2);

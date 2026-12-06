@@ -35,17 +35,50 @@ def default_automation_config() -> dict[str, Any]:
     }
 
 
-def normalize_roots(raw_roots: Any) -> list[dict[str, str]]:
+def _is_unsafe_scan_root(raw_path: str) -> str | None:
+    try:
+        expanded = Path(raw_path).expanduser()
+        if expanded.is_symlink():
+            return "symlink scan roots are not allowed"
+        is_junc = getattr(expanded, "is_junction", None)
+        if callable(is_junc) and is_junc():
+            return "junction scan roots are not allowed"
+        p = expanded.resolve(strict=False)
+    except (OSError, ValueError) as exc:
+        return f"invalid path: {exc}"
+    if p.parent == p:
+        return "drive or filesystem root is not allowed as a scan root"
+    try:
+        home = Path.home().resolve(strict=False)
+        p_cmp = str(p).casefold() if os.name == "nt" else str(p)
+        h_cmp = str(home).casefold() if os.name == "nt" else str(home)
+        if p_cmp == h_cmp:
+            return "user home directory is too broad for a custom scan root; pick a specific subfolder"
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def normalize_roots(raw_roots: Any, *, strict: bool = False) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     if not isinstance(raw_roots, list):
+        if strict and raw_roots is not None:
+            raise ValueError("extra_scan_roots must be a list of {agent, path} objects")
         return out
     for item in raw_roots:
         if not isinstance(item, dict):
+            if strict:
+                raise ValueError("each extra_scan_roots entry must be an object with 'agent' and 'path'")
             continue
         ag = str(item.get("agent") or "custom").strip().lower() or "custom"
         path = str(item.get("path") or "").strip()
         if not path:
+            continue
+        unsafe_reason = _is_unsafe_scan_root(path)
+        if unsafe_reason:
+            if strict:
+                raise ValueError(f"Unsafe scan root '{path}': {unsafe_reason}")
             continue
         key = (ag, path.casefold())
         if key not in seen:

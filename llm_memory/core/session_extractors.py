@@ -427,118 +427,13 @@ def read_cursor_vscdb_sessions(db_path: Path, *, limit: int = 30) -> list[dict[s
     return out[:limit]
 
 
-def extract_generic_file(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
-    """Universal read-only fallback for .jsonl/.ndjson/.json/.md/.txt session files."""
-    ext = path.suffix.lower()
-    if ext in (".md", ".txt"):
-        return _extract_markdown_chat(path, max_msgs=max_msgs)
-    if ext == ".json":
-        return _extract_generic_json(path, max_msgs=max_msgs)
-    workspace = ""
-    msgs: list[str] = []
-    for line in iter_jsonl_lines(path):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(rec, dict):
-            continue
-        if not workspace and rec.get("cwd"):
-            workspace = ws_name_from_cwd(str(rec["cwd"]))
-        role = rec.get("role") or (rec.get("message", {}).get("role") if isinstance(rec.get("message"), dict) else None)
-        if role not in ("user", "human") and rec.get("type") not in ("user", "user_message"):
-            continue
-        raw = rec.get("text") or rec.get("content") or rec.get("prompt")
-        if raw is None and isinstance(rec.get("message"), dict):
-            raw = rec["message"].get("content")
-        cleaned = clean_user_text(_extract_content_text(raw))
-        if cleaned and (not msgs or msgs[-1] != cleaned):
-            msgs.append(cleaned)
-            if len(msgs) >= max_msgs:
-                break
-    title = make_title(msgs[0], path.stem) if msgs else ""
-    return title, workspace, msgs
-
-
-def _extract_generic_json(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except Exception:
-        return "", "", []
-    workspace = ""
-    title = ""
-    items: list[Any] = []
-    if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        workspace = ws_name_from_cwd(str(data.get("cwd") or data.get("workspace") or ""))
-        title = str(data.get("title") or data.get("name") or "").strip()
-        for k in ("messages", "turns", "history", "conversation", "events"):
-            if isinstance(data.get(k), list):
-                items = data[k]
-                break
-    msgs: list[str] = []
-    for rec in items:
-        if not isinstance(rec, dict):
-            continue
-        role = str(rec.get("role") or rec.get("author") or rec.get("sender") or "").lower()
-        if role in ("user", "human"):
-            raw = rec.get("content") or rec.get("text") or rec.get("message")
-        elif "prompt" in rec and not role:
-            raw = rec.get("prompt")
-        else:
-            continue
-        cleaned = clean_user_text(_extract_content_text(raw))
-        if cleaned and (not msgs or msgs[-1] != cleaned):
-            msgs.append(cleaned)
-            if len(msgs) >= max_msgs:
-                break
-    if not msgs:
-        return "", "", []
-    return make_title(title if clean_user_text(title) else msgs[0], path.stem), workspace, msgs
-
-
-def _extract_markdown_chat(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return "", "", []
-    msgs: list[str] = []
-    in_user = False
-    buf: list[str] = []
-    for line in text.splitlines():
-        if _MD_USER_RE.match(line.strip()):
-            if in_user and buf:
-                cleaned = clean_user_text("\n".join(buf))
-                if cleaned:
-                    msgs.append(cleaned)
-            in_user = True
-            buf = []
-        elif _MD_OTHER_RE.match(line.strip()):
-            if in_user and buf:
-                cleaned = clean_user_text("\n".join(buf))
-                if cleaned:
-                    msgs.append(cleaned)
-            in_user = False
-            buf = []
-        elif in_user:
-            buf.append(line)
-        if len(msgs) >= max_msgs:
-            break
-    if in_user and buf and len(msgs) < max_msgs:
-        cleaned = clean_user_text("\n".join(buf))
-        if cleaned:
-            msgs.append(cleaned)
-    title = make_title(msgs[0], path.stem) if msgs else ""
-    return title, "", msgs
-
-
 def __getattr__(name: str) -> Any:
     if name in ("extract_workbuddy", "strip_workbuddy_injected"):
         from . import session_extractors_workbuddy as _wb
 
         return getattr(_wb, name)
+    if name in ("extract_generic_file", "collect_custom_agent_files"):
+        from . import session_extractors_generic as _gen
+
+        return getattr(_gen, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

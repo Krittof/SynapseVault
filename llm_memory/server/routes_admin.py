@@ -292,12 +292,13 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         agent_f = (ctx.qs.get("agent") or [None])[0]
         custom_d = (ctx.qs.get("custom_dir") or [None])[0]
         lim = int((ctx.qs.get("limit") or ["120"])[0])
-        sessions, detected_roots = discover_local_sessions(
+        sessions, detected_roots, scan_hints = discover_local_sessions(
             agent_filter=agent_f,
             custom_dir=custom_d,
             extra_roots=s.automation.extra_scan_roots,
             limit=lim,
             include_roots=True,
+            include_hints=True,
         )
         imported_map: dict[str, tuple[int, str]] = {}
         with store.db.read() as conn:
@@ -326,6 +327,7 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
                 "sessions": sessions,
                 "detected_roots": detected_roots,
                 "extra_scan_roots": s.automation.extra_scan_roots,
+                "scan_hints": scan_hints,
             },
         }
 

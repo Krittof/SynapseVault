@@ -21,6 +21,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 from typing import Any, Iterable
 
@@ -33,6 +34,9 @@ READ_OPS = frozenset({
     "status", "search", "recall_packet", "list", "get", "revisions",
     "topics", "graph", "traces", "export", "modules",
 })
+_CLIENT_SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{1,47}$")
+_RESERVED_CLIENT_NAMES = frozenset({"all", "custom", "default", "manual", "cli", "unknown", "mcp-offline"})
+_ADMIN_ONLY_CLIENT_NAMES = frozenset({"admin", "local-admin"})
 CAPTURE_OPS = frozenset({"capture"})
 CURATOR_OPS = frozenset({
     "inbox_list", "consolidate_pull", "consolidate_commit",
@@ -140,9 +144,21 @@ class TokenManager:
     ) -> dict[str, Any]:
         if role not in TOKEN_ROLES:
             raise ValueError(f"role must be one of {TOKEN_ROLES}")
-        client = validate_label(client_name, "client_name")
+        client = validate_label(client_name, "client_name").strip().lower()
+        if not _CLIENT_SLUG_RE.fullmatch(client):
+            raise ValueError("client_name must match ^[a-z][a-z0-9_-]{1,47}$ (lowercase ASCII slug)")
+        if client in _RESERVED_CLIENT_NAMES or (role != "admin" and client in _ADMIN_ONLY_CLIENT_NAMES):
+            raise ValueError(f"client_name '{client}' is reserved")
         mach = validate_label(machine, "machine")
-        scopes = _parse_allowed_scopes(list(allowed_scopes) if allowed_scopes is not None else ["*"])
+        if allowed_scopes is None:
+            scopes = ["*"]
+        elif isinstance(allowed_scopes, str):
+            scopes = _parse_allowed_scopes(allowed_scopes)
+        else:
+            try:
+                scopes = _parse_allowed_scopes(list(allowed_scopes))
+            except TypeError as exc:
+                raise ValueError("allowed_scopes must be a list of scope strings") from exc
         note_clean = validate_label(note, "note", allow_empty=True, max_len=256)
         if type(allow_dsh_host) is not bool:
             raise ValueError("allow_dsh_host must be a boolean")

@@ -1,0 +1,52 @@
+name: Add New Harness / Session Scanner Adapter
+description: Request or contribute read-only history scanning support for another AI coding/office harness (Trae, Qoder, MiniMax-Code, Windsurf, Kiro, etc.)
+title: "feat(scanner): support <Harness Name> session history"
+labels: ["enhancement", "scanner"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping expand SynapseVault's read-only session scanner!
+        **Never paste real API keys, tokens, or private user content** — please anonymize paths and messages first.
+  - type: input
+    id: harness_name
+    attributes:
+      label: Harness Name & Version
+      placeholder: "e.g., Trae 1.x / Qoder / MiniMax-Code / Windsurf"
+    validations:
+      required: true
+  - type: textarea
+    id: log_paths
+    attributes:
+      label: Local Session Log Directory Path(s) (by OS)
+      description: Where does this client store conversation history on Windows / macOS / Linux?
+      placeholder: |
+        Windows: %USERPROFILE%\.<app>\projects\<dir>\<uuid>.jsonl
+        macOS/Linux: ~/.<app>/...
+    validations:
+      required: true
+  - type: dropdown
+    id: storage_type
+    attributes:
+      label: Storage Format
+      options:
+        - JSONL / NDJSON (plain text)
+        - JSON (one file per session or array)
+        - SQLite (.vscdb / .sqlite3)
+        - Markdown / Plain text
+        - Cloud-only or encrypted (use MCP memory_capture instead)
+    validations:
+      required: true
+  - type: textarea
+    id: sample_lines
+    attributes:
+      label: 3–5 Anonymized Sample Lines / Schema
+      description: Show how user turns, assistant turns, and workspace/cwd are structured.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: noise_dirs
+    attributes:
+      label: Noise Directories / Injected Tags to Skip (Optional)
+      placeholder: "e.g., subagents/, tool-results/, *.rollback.ndjson, <system-reminder>...</system-reminder>"

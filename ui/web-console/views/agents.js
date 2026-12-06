@@ -4,7 +4,8 @@
  *   smoothly in-place via CSS Grid `.acc-wrap` with zero page flash or DOM wipe.
  */
 import { copyText, el, friendlyError, helpIcon, showToast, state, t } from '../lib/api.js';
-import { buildAgentHistorySection, buildAgentSettingsAndConfig } from '../lib/agent_drawers.js';
+import { AUTO_INSTALLABLE_AGENTS, buildAgentHistorySection, buildAgentSettingsAndConfig } from '../lib/agent_drawers.js';
+import { buildCustomAgentCreatorBar } from '../lib/custom_agent_ui.js';
 
 const PRESET_AGENTS = [
   { id: 'antigravity', label: 'Antigravity', clients: ['antigravity'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'both', descZh: '支持方式 A 自动注入/规则 · 方式 B 标准 MCP', descEn: 'Mode A Auto-Inject/Rules · Mode B MCP' },
@@ -36,7 +37,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
     el('option', { value: 'direct', text: zh ? '历史导入去向：直接入库' : 'Import to: Official Memories' }),
   ]);
   const listWrap = el('div', { 'data-tour': 'agents-list' });
-  const customIn = el('input', { type: 'text', placeholder: t('agents.addCustomPlaceholder'), style: 'flex:1;min-width:220px;' });
+  const customCreatorHost = el('div');
 
   if (!state.issuedTokensByAgent) state.issuedTokensByAgent = {};
   const agentUi = new Map();
@@ -44,6 +45,8 @@ export async function renderAgentsView(root, { refreshStatus }) {
   let sessionsByAgent = new Map();
   let detectedRoots = {};
   let extraScanRoots = [];
+  let scanHints = {};
+  let activeCustomNames = [];
   let showRootsPanel = false;
   let scannedOnce = false;
   const rootsBody = el('div');
@@ -93,6 +96,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
       sessionsByAgent = grouped;
       detectedRoots = r.detected_roots || {};
       extraScanRoots = r.extra_scan_roots || [];
+      scanHints = r.scan_hints || {};
       scannedOnce = true;
       if (!silent) {
         showToast(zh ? `已只读扫描 ${(r.sessions || []).length} 个历史会话并归类到对应 Agent` : `Scanned ${(r.sessions || []).length} sessions`);
@@ -106,6 +110,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
     rootsBody.innerHTML = '';
     const agSel = el('select', {}, [
       ...PRESET_AGENTS.map((a) => el('option', { value: a.id, text: a.label })),
+      ...activeCustomNames.map((n) => el('option', { value: n, text: `${n} (${zh ? '自定义客户端' : 'Custom'})` })),
       el('option', { value: 'custom', text: zh ? '其他自定义 Agent（自动识别 JSONL/JSON/MD）' : 'Custom Agent (auto JSONL/JSON/MD)' }),
     ]);
     const pathIn = el('input', { type: 'text', placeholder: zh ? '填写该软件的会话日志目录路径（只读，如 D:\\MyAgent\\sessions）' : 'Custom session log folder (read-only)', style: 'flex:1;min-width:240px;' });
@@ -167,19 +172,43 @@ export async function renderAgentsView(root, { refreshStatus }) {
         if (!wsByScope.has(sc)) { workspaces.push(obj); wsByScope.set(sc, obj); }
       }
 
-      const knownSet = new Set(PRESET_AGENTS.flatMap((a) => a.clients));
+      const knownSet = new Set(PRESET_AGENTS.flatMap((a) => [a.id, ...a.clients]));
       const customNames = new Set();
       for (const tk of allTokens) {
-        if (tk.role !== 'admin' && tk.client_name && !knownSet.has(tk.client_name)) customNames.add(tk.client_name);
+        if (tk.active && tk.role !== 'admin' && tk.client_name && !knownSet.has(tk.client_name)) customNames.add(tk.client_name);
       }
+      for (const r of extraScanRoots || []) {
+        const agName = (r.agent || '').trim().toLowerCase();
+        if (agName && agName !== 'custom' && !knownSet.has(agName)) customNames.add(agName);
+      }
+      activeCustomNames = Array.from(customNames).sort();
+      renderRootsPanel();
 
       const agents = [
         ...PRESET_AGENTS,
         ...Array.from(customNames).sort().map((name) => ({
-          id: name, label: name, clients: [name], defaultRole: 'contributor',
-          allowDshHost: false, format: 'json', descZh: '自定义 MCP Agent', descEn: 'Custom MCP Agent',
+          id: name, label: name, clients: [name], defaultRole: 'contributor', defaultMode: 'mcp',
+          allowDshHost: false, format: 'json', isCustom: true,
+          descZh: '自定义 MCP 客户端（已绑定本地日志或活跃密钥）', descEn: 'Custom MCP Client',
         })),
       ];
+      customCreatorHost.innerHTML = '';
+      customCreatorHost.appendChild(buildCustomAgentCreatorBar({
+        presetClientSet: knownSet,
+        activeCustomSet: customNames,
+        zh,
+        onCreate: async (name) => {
+          try {
+            await state.api.request('PUT', '/v1/governance', { clients: { [name]: { included: true } } });
+            const issued = await state.api.request('POST', '/v1/tokens', { role: 'contributor', client_name: name, machine: 'local', allowed_scopes: ['*'] });
+            state.issuedTokensByAgent[name] = { token: issued.token, meta: { role: 'contributor', allowDshHost: false } };
+            agentUi.set(name, { role: 'contributor', allScopes: true, selectedScopes: new Set(['personal']), token: issued.token, tokenMeta: { role: 'contributor', allowDshHost: false }, format: 'json', connectMode: 'mcp', showSettings: false, showConfig: true, selectAllHist: false, showHist: false, histFilter: '', pickedHist: new Set() });
+            await copyText(issued.token);
+            await refreshStatus();
+            await loadAgents();
+          } catch (e) { showToast(friendlyError(e)); }
+        },
+      }));
 
       let liveCnt = 0;
       let writtenCnt = 0;
@@ -208,7 +237,8 @@ export async function renderAgentsView(root, { refreshStatus }) {
         const hasCredential = activeToks.length > 0;
         const isMounted = ag.clients.every((c) => (polClients[c]?.included) !== false);
         const latestTok = activeToks[0] || null;
-        const isVerifiedLive = Boolean(latestTok && latestTok.last_used_at);
+        const liveTok = activeToks.find((tk) => tk.last_used_at) || null;
+        const isVerifiedLive = Boolean(liveTok);
         const installInfo = installTargets[ag.id] || null;
         const isWrittenOnDisk = Boolean(installInfo && installInfo.already_configured);
         const ui = getUi(ag, activeToks);
@@ -283,13 +313,16 @@ export async function renderAgentsView(root, { refreshStatus }) {
               statusPillEl.textContent = zh ? '⏳ 待粘贴生效' : '⏳ Awaiting Config';
             }
           }
+          const canAuto = AUTO_INSTALLABLE_AGENTS.has(ag.id);
           subInfoEl.textContent = hasCredential
             ? `${roleShort(latestTok.role, zh)} · ${scopesSummary(latestTok.allowed_scopes, wsByScope, zh)} · ${
                 isVerifiedLive
-                  ? (zh ? `最近通信 ${latestTok.last_used_at}` : `Last seen ${latestTok.last_used_at}`)
+                  ? (zh ? `最近通信 ${liveTok.last_used_at}` : `Last seen ${liveTok.last_used_at}`)
                   : writtenNow
                     ? (zh ? `配置已写入 ${cfgPath}，重启该软件后自动握手变为「● 已生效」` : `Config written to ${cfgPath}; restart app to auto-handshake Live`)
-                    : (zh ? '密钥已签发，点「权限 / 配置 ▾」一键写入或粘贴配置后重启即可生效' : 'Token issued — auto-write or paste config & restart to activate')
+                    : canAuto
+                      ? (zh ? '密钥已签发，点「权限 / 配置 ▾」一键写入或粘贴配置后重启即可生效' : 'Token issued — auto-write or paste config & restart to activate')
+                      : (zh ? '密钥已签发，点「权限 / 配置 ▾」复制纯 JSON 粘贴到客户端 MCP 设置，重启后自动变绿' : 'Token issued — copy Block 1 JSON into client MCP settings & restart to go Live')
               }`
             : (zh ? ag.descZh : ag.descEn);
         };
@@ -317,11 +350,46 @@ export async function renderAgentsView(root, { refreshStatus }) {
           } catch (e) { showToast(friendlyError(e)); }
         };
 
+        const reissueToken = async (revokePending) => {
+          try {
+            if (revokePending) {
+              for (const tk of activeToks) {
+                if (!tk.last_used_at) await state.api.request('POST', `/v1/tokens/${encodeURIComponent(tk.token_id)}/revoke`, {});
+              }
+            }
+            const scopes = ui.allScopes ? ['*'] : Array.from(ui.selectedScopes);
+            const allowDshHost = ag.id === 'dsh' && ui.role === 'contributor' && ui.connectMode !== 'mcp';
+            const issued = await state.api.request('POST', '/v1/tokens', {
+              role: ui.role, client_name: ag.clients[0], machine: 'local',
+              allowed_scopes: scopes.length ? scopes : ['personal'], allow_dsh_host: allowDshHost,
+            });
+            state.issuedTokensByAgent[ag.id] = { token: issued.token, meta: { role: ui.role, allowDshHost } };
+            ui.token = issued.token;
+            ui.tokenMeta = { role: ui.role, allowDshHost };
+            ui.showConfig = true;
+            await copyText(issued.token);
+            showToast(zh ? `已为 ${ag.label} 签发新密钥并复制，请粘贴 Block 1 配置到客户端` : `Issued & copied new token for ${ag.label}`);
+            await refreshStatus();
+            await loadAgents();
+          } catch (e) { showToast(friendlyError(e)); }
+        };
+
         const { settingsAcc, configAcc } = buildAgentSettingsAndConfig({
           ag, ui, workspaces, extraWorkspaces, zh, lang: state.lang,
-          statusRuntime: state.status?.runtime, installInfo, hasCredential,
+          statusRuntime: state.status?.runtime, installInfo, hasCredential, isVerifiedLive,
+          extraScanRoots, scanHints,
           onConnectOrUpdate: connectOrUpdate,
           onDisconnect: disconnectAgent,
+          onReissue: reissueToken,
+          onSaveRoots: async (nextList) => {
+            try {
+              await state.api.request('PUT', '/v1/config/automation', { extra_scan_roots: nextList });
+              await scanLocalSessions(false);
+              renderRootsPanel();
+              await loadAgents();
+              return true;
+            } catch (e) { showToast(friendlyError(e)); return false; }
+          },
           onInstallChanged: (installedNow, p) => {
             if (hasCredential && isMounted && !isVerifiedLive && installedNow !== curWrittenState) {
               curWrittenState = installedNow;
@@ -442,28 +510,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
     toolbarRow,
     rootsAcc,
     listWrap,
-    el('div', { className: 'row', style: 'margin-top:10px;' }, [
-      customIn,
-      el('button', {
-        type: 'button',
-        className: 'btn btn-sm btn-primary',
-        text: zh ? '+ 添加自定义 Agent' : '+ Add Custom Agent',
-        onClick: async () => {
-          const name = customIn.value.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-');
-          if (!name) return;
-          try {
-            await state.api.request('PUT', '/v1/governance', { clients: { [name]: { included: true } } });
-            const issued = await state.api.request('POST', '/v1/tokens', { role: 'contributor', client_name: name, machine: 'local', allowed_scopes: ['*'] });
-            customIn.value = '';
-            state.issuedTokensByAgent[name] = { token: issued.token, meta: { role: 'contributor', allowDshHost: false } };
-            agentUi.set(name, { role: 'contributor', allScopes: true, selectedScopes: new Set(['personal']), token: issued.token, tokenMeta: { role: 'contributor', allowDshHost: false }, format: 'json', connectMode: 'both', showSettings: false, showConfig: true, selectAllHist: false, showHist: false, histFilter: '', pickedHist: new Set() });
-            await copyText(issued.token);
-            await refreshStatus();
-            await loadAgents();
-          } catch (e) { showToast(friendlyError(e)); }
-        },
-      }),
-    ]),
+    customCreatorHost,
   );
 
   root.appendChild(mountCard);

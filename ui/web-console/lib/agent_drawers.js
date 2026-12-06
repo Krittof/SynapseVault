@@ -3,8 +3,9 @@
  * Every toggle animates via CSS Grid `.acc-wrap` / `.acc-inner` with ZERO network refetch or DOM wipe.
  */
 import { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, copyText, el, friendlyError, getAgentModes, helpIcon, showToast, state, t } from './api.js';
+import { buildCloudSafeSelfConfigurePrompt, buildInlineLogRootRow, buildTokenRefreshGuardBanner } from './custom_agent_ui.js';
 
-const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh', 'workbuddy']);
+export const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh', 'workbuddy']);
 
 function roleLabel(role, zh) {
   if (role === 'reader') return zh ? '只读（仅查询）' : 'Reader (read-only)';
@@ -18,8 +19,15 @@ function wsDisplayLabel(ws, zh) {
   return zh ? `工作区：${ws.workspace_name}${sess}（${ws.memories_active} 条）` : `Workspace: ${ws.workspace_name}${sess} (${ws.memories_active})`;
 }
 
-export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, installInfo, hasCredential, onConnectOrUpdate, onDisconnect, onInstallChanged }) {
+export function buildAgentSettingsAndConfig({
+  ag, ui, workspaces, extraWorkspaces, zh, lang, statusRuntime, installInfo,
+  hasCredential, isVerifiedLive, extraScanRoots, scanHints,
+  onConnectOrUpdate, onDisconnect, onInstallChanged, onReissue, onSaveRoots,
+}) {
   // --- Config Accordion (built first so mode selectors & toggle button can control it smoothly) ---
+  const isCustom = Boolean(ag.isCustom);
+  const useSelfConfigPrompt = isCustom || ag.id === 'doubao';
+  if (isCustom) ui.connectMode = 'mcp';
   const cfgModeSel = el('select', {}, getAgentModes(ag.id, lang).map((m) => {
     const o = el('option', { value: m.value, text: m.label });
     if (ui.connectMode === m.value) o.selected = true;
@@ -32,11 +40,14 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   let curRule = '';
 
   const refreshConfigText = () => {
-    curSnippet = buildAgentConnectionSnippet(ag.id, ui.connectMode, window.location.origin, statusRuntime, ui.token, ui.format, lang);
-    curRule = buildAutoMemoryRuleSnippet(ag.id, lang, ui.connectMode);
+    const effMode = isCustom ? 'mcp' : ui.connectMode;
+    curSnippet = buildAgentConnectionSnippet(ag.id, effMode, window.location.origin, statusRuntime, ui.token, ui.format, lang);
+    curRule = useSelfConfigPrompt
+      ? buildCloudSafeSelfConfigurePrompt(ag.id, window.location.origin, statusRuntime, lang)
+      : buildAutoMemoryRuleSnippet(ag.id, lang, effMode);
     snippetTitle.textContent = ui.token
-      ? (zh ? '1) 接入配置（复制粘贴到对应 Agent 即可生效）' : '1) Connection Config')
-      : (zh ? '1) 接入配置模板' : '1) Config Template');
+      ? (zh ? '1) 接入配置（仅本地粘贴，含真实密钥）' : '1) Local Connection Config (contains token)')
+      : (zh ? '1) 接入配置模板（占位符）' : '1) Config Template (placeholder)');
     snippetPre.textContent = curSnippet;
     rulePre.textContent = curRule;
   };
@@ -201,14 +212,23 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   });
 
   let syncViewCfgLabel = () => {};
+  const tokenGuardBanner = onReissue
+    ? buildTokenRefreshGuardBanner({ hasCredential, hasToken: Boolean(ui.token), isVerifiedLive, zh, onReissue })
+    : null;
+  const copyBlocked = hasCredential && !ui.token;
+  const inlineLogRow = (isCustom && onSaveRoots)
+    ? buildInlineLogRootRow({ agentId: ag.id, extraScanRoots, scanHints, zh, onSaveRoots })
+    : null;
   const configAcc = el('div', { className: `acc-wrap${ui.showConfig ? ' open' : ''}` }, [
     el('div', { className: 'acc-inner' }, [
       el('div', { className: 'hint-box', style: 'margin-top:10px;margin-bottom:0;' }, [
-        el('div', { className: 'row', style: 'margin-bottom:8px;' }, [
-          el('strong', { text: zh ? '接入模式：' : 'Connection Mode:' }),
-          cfgModeSel,
-          helpIcon('connectMode'),
-        ]),
+        !isCustom
+          ? el('div', { className: 'row', style: 'margin-bottom:8px;' }, [
+              el('strong', { text: zh ? '接入模式：' : 'Connection Mode:' }),
+              cfgModeSel,
+              helpIcon('connectMode'),
+            ])
+          : null,
         el('div', { className: 'row-between', style: 'margin-bottom:4px;' }, [
           snippetTitle,
           el('div', { className: 'row' }, [
@@ -225,17 +245,39 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
                 })
               : null,
             ui.token ? el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '仅复制密钥' : 'Copy Token', onClick: () => copyText(ui.token) }) : null,
-            el('button', { type: 'button', className: 'btn btn-sm btn-primary', text: t('common.copy'), onClick: () => copyText(curSnippet) }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm btn-primary',
+              disabled: copyBlocked,
+              style: copyBlocked ? 'opacity:0.45;cursor:not-allowed;' : '',
+              title: copyBlocked ? (zh ? '刷新后密钥已脱敏，防止误粘贴占位符触发 401' : 'Token redacted after refresh to prevent 401') : '',
+              text: t('common.copy'),
+              onClick: () => copyText(curSnippet),
+            }),
             el('button', { type: 'button', className: 'btn btn-sm btn-ghost', text: '×', onClick: () => { ui.showConfig = false; configAcc.classList.remove('open'); syncViewCfgLabel(); } }),
           ]),
         ]),
+        !canAutoInstall
+          ? el('div', { className: 'muted', style: 'font-size:11px;margin-bottom:4px;', text: zh ? '通用客户端无固定配置路径：请复制下方纯 JSON 手动粘贴到该软件的 MCP 设置，重启后自动握手变绿。' : 'Generic client: paste this pure JSON into your app MCP settings; restarts auto-handshake Live.' })
+          : null,
+        tokenGuardBanner,
         autoPanelAcc,
         snippetPre,
-        el('div', { className: 'row-between', style: 'margin:8px 0 4px;' }, [
-          el('strong', { text: zh ? '2) 自动召回 & 自动捕获规则（让 Agent 主动查记忆 / 记决策）' : '2) Auto-Recall & Auto-Capture Rule' }),
-          el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '复制规则' : 'Copy Rule', onClick: () => copyText(curRule) }),
+        el('div', { className: 'row-between', style: 'margin:8px 0 4px;gap:6px;flex-wrap:wrap;' }, [
+          el('div', { className: 'row', style: 'gap:6px;' }, [
+            el('strong', {
+              text: useSelfConfigPrompt
+                ? (zh ? '2) AI 一句话自配 Hook / 规则提示词' : '2) AI One-Sentence Self-Configure Prompt')
+                : (zh ? '2) 自动召回 & 自动捕获规则（让 Agent 主动查记忆 / 记决策）' : '2) Auto-Recall & Auto-Capture Rule'),
+            }),
+            useSelfConfigPrompt
+              ? el('span', { className: 'pill pill-ok', style: 'font-size:11px;', text: zh ? '不含真实密钥 · 可安全粘贴给云端 AI' : 'No secret token · Cloud-AI safe' })
+              : null,
+          ]),
+          el('button', { type: 'button', className: 'btn btn-sm', text: useSelfConfigPrompt ? (zh ? '复制提示词' : 'Copy Prompt') : (zh ? '复制规则' : 'Copy Rule'), onClick: () => copyText(curRule) }),
         ]),
         rulePre,
+        inlineLogRow,
       ]),
     ]),
   ]);
@@ -308,7 +350,9 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
   const settingsAcc = el('div', { className: `acc-wrap${ui.showSettings ? ' open' : ''}` }, [
     el('div', { className: 'acc-inner' }, [
       el('div', { className: 'drawer-card' }, [
-        el('div', { className: 'row', style: 'margin-bottom:8px;' }, [el('span', { className: 'muted', text: zh ? '接入模式：' : 'Mode:' }), modeSelectEl, helpIcon('connectMode')]),
+        !isCustom
+          ? el('div', { className: 'row', style: 'margin-bottom:8px;' }, [el('span', { className: 'muted', text: zh ? '接入模式：' : 'Mode:' }), modeSelectEl, helpIcon('connectMode')])
+          : null,
         el('div', { className: 'row', style: 'margin-bottom:8px;' }, [el('span', { className: 'muted', text: zh ? '角色权限：' : 'Role:' }), roleSel, helpIcon('rbac')]),
         el('div', { className: 'row-between', style: 'margin-bottom:6px;' }, [
           el('span', { className: 'muted', text: zh ? '可见工作区范围：' : 'Allowed Workspaces:' }),

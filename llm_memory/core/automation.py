@@ -176,7 +176,7 @@ class AutomationManager:
             if "watch_agents" in patch and isinstance(patch["watch_agents"], list):
                 new_cfg["watch_agents"] = [str(x).strip().lower() for x in patch["watch_agents"] if str(x).strip()][:20]
             if "extra_scan_roots" in patch:
-                new_cfg["extra_scan_roots"] = _normalize_roots(patch["extra_scan_roots"])
+                new_cfg["extra_scan_roots"] = _normalize_roots(patch["extra_scan_roots"], strict=True)
             if "auto_promote_mode" in patch and patch["auto_promote_mode"] is not None:
                 apm = str(patch["auto_promote_mode"]).strip().lower()
                 if apm not in AUTO_PROMOTE_MODES:
