@@ -15,6 +15,9 @@ All notable changes to **SynapseVault** (`llm-memory-local`) are documented in t
   - `/v1/health` dynamically returns the exact `token_cmd` matching the running daemon's `--data-dir`, and the login modal auto-fills it so custom-path installs always copy the right bootstrap command.
   - Added a **"Remember token in this browser"** (`localStorage`, default ON; auto-cleared on `401`) checkbox on the login modal so reopening the Web Console does not require re-entering the token.
   - Added a bilingual local model capability note (`>= 7B` recommended for local auto-curation) inside the LLM Auto-Curator settings card.
+  - The automation card now shows a "Curator LLM: configured" status and a green "key saved" indicator, since the API key field is write-only.
+- **One-Command Local Embedding Model (`deploy/fetch_local_model.py`)**:
+  - Stdlib-only, resumable, SHA-256-verified download of `Qwen3-Embedding-0.6B` (Q8_0 GGUF, ~610 MiB, Apache-2.0) for Tier 1B, with selectable sources (`--source auto|hf|hf-mirror|github`, `--list-sources`) and a Settings-page hint. The model is hosted as a separate GitHub Release attachment (`models-qwen3-embedding-0.6b`, pre-release so it never counts as the update channel's "latest") and is intentionally not bundled in the repo or release archive.
 
 ## [2.1.0] - 2026-12-05
 
