@@ -90,6 +90,7 @@ class TestM1CoreStoreAndAuth(unittest.TestCase):
             "source_sessions",
             "recall_traces",
             "batch_audit_log",
+            "hook_seen_sessions",
         }
         self.assertEqual(tables, expected)
 

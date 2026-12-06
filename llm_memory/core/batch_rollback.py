@@ -35,7 +35,10 @@ def _rollback_reflect_apply(
     """Atomically undo a composite `reflect_apply` batch inside an active write transaction."""
     reverted = 0
     state = before_snaps if isinstance(before_snaps, dict) else {}
-    created_ids = [int(x) for x in (state.get("created_memory_ids") or after_ids or []) if str(x).isdigit()]
+    raw_created = state.get("created_memory_ids")
+    if raw_created is None:
+        raw_created = after_ids or []
+    created_ids = [int(x) for x in raw_created if type(x) is int and x > 0]
     suppressed_before = state.get("suppressed_before") or []
     rel_snaps = state.get("created_relations") or []
 
@@ -82,14 +85,17 @@ def _rollback_reflect_apply(
             continue
         if rsnap.get("created_new", True):
             c = conn.execute("DELETE FROM memory_relations WHERE id=?", (rid,))
+            if c.rowcount > 0:
+                store.db.bump_revision(conn)
+                reverted += 1
         else:
+            rev = store.db.bump_revision(conn)
             c = conn.execute(
-                "UPDATE memory_relations SET confirmed=? WHERE id=?",
-                (int(rsnap.get("prev_confirmed", 1)), rid),
+                "UPDATE memory_relations SET confirmed=?, updated_rev=? WHERE id=?",
+                (int(rsnap.get("prev_confirmed", 1)), rev, rid),
             )
-        if c.rowcount > 0:
-            store.db.bump_revision(conn)
-            reverted += 1
+            if c.rowcount > 0:
+                reverted += 1
 
     return reverted
 
@@ -121,11 +127,17 @@ def execute_rollback_batch(store: MemoryStore, batch_id: str, *, actor: str = "a
                     continue
                 if snap.get("created_new", True):
                     c = conn.execute("DELETE FROM memory_relations WHERE id=?", (rid,))
+                    if c.rowcount > 0:
+                        store.db.bump_revision(conn)
+                        reverted += 1
                 else:
-                    c = conn.execute("UPDATE memory_relations SET confirmed=? WHERE id=?", (int(snap.get("prev_confirmed", 1)), rid))
-                if c.rowcount > 0:
-                    store.db.bump_revision(conn)
-                    reverted += 1
+                    rev = store.db.bump_revision(conn)
+                    c = conn.execute(
+                        "UPDATE memory_relations SET confirmed=?, updated_rev=? WHERE id=?",
+                        (int(snap.get("prev_confirmed", 1)), rev, rid),
+                    )
+                    if c.rowcount > 0:
+                        reverted += 1
         elif act in ("auto_curate", "approve_env_reviews"):
             for mid in after_ids:
                 cur = conn.execute("SELECT * FROM memories WHERE id=? AND status='active'", (int(mid),)).fetchone()

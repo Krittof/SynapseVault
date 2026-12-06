@@ -591,7 +591,7 @@ console.log(JSON.stringify({ capStatus, recStatus, messagesCount: decision.messa
         self.assertFalse(admin_resps[1]["result"]["isError"])
         self.assertGreaterEqual(len(admin_resps[1]["result"]["structuredContent"]["results"]), 1)
         self.assertFalse(admin_resps[2]["result"]["isError"])
-        self.assertEqual(admin_resps[2]["result"]["structuredContent"]["schema_version"], 5)
+        self.assertEqual(admin_resps[2]["result"]["structuredContent"]["schema_version"], 7)
 
 
 if __name__ == "__main__":

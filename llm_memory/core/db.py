@@ -16,7 +16,7 @@ import threading
 import uuid
 from typing import Callable
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 7
 
 _V2_DDL: tuple[str, ...] = (
     """
@@ -291,13 +291,55 @@ def _migrate_to_v5(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA user_version = 5")
 
 
+def _migrate_to_v6(conn: sqlite3.Connection) -> None:
+    """Apply additive v6 schema upgrade: hook_seen_sessions table for Turn-1 continuity."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS hook_seen_sessions (
+            session_id    TEXT NOT NULL,
+            scope         TEXT NOT NULL DEFAULT 'personal',
+            first_seen_at TEXT NOT NULL,
+            PRIMARY KEY (session_id, scope)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_hook_seen_first ON hook_seen_sessions(first_seen_at DESC)")
+    conn.execute("PRAGMA user_version = 6")
+
+
+def _migrate_to_v7(conn: sqlite3.Connection) -> None:
+    """Ensure hook_seen_sessions uses composite PRIMARY KEY (session_id, scope)."""
+    cols = conn.execute("PRAGMA table_info(hook_seen_sessions)").fetchall()
+    pk_cols = [str(c["name"]) for c in cols if int(c["pk"] or 0) > 0]
+    if pk_cols != ["session_id", "scope"]:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hook_seen_sessions_v7 (
+                session_id    TEXT NOT NULL,
+                scope         TEXT NOT NULL DEFAULT 'personal',
+                first_seen_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, scope)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO hook_seen_sessions_v7(session_id, scope, first_seen_at) "
+            "SELECT session_id, scope, first_seen_at FROM hook_seen_sessions"
+        )
+        conn.execute("DROP TABLE hook_seen_sessions")
+        conn.execute("ALTER TABLE hook_seen_sessions_v7 RENAME TO hook_seen_sessions")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_hook_seen_first ON hook_seen_sessions(first_seen_at DESC)")
+    conn.execute("PRAGMA user_version = 7")
+
+
 # Ordered incremental schema migrations: (target_version, migration_fn)
-# Future Track 2 / v6 upgrades simply append (6, _migrate_to_v6), etc.
 MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
     (2, _migrate_to_v2),
     (3, _migrate_to_v3),
     (4, _migrate_to_v4),
     (5, _migrate_to_v5),
+    (6, _migrate_to_v6),
+    (7, _migrate_to_v7),
 )
 
 

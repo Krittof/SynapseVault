@@ -228,6 +228,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
     p_rva.add_argument("--yes", action="store_true", help="Confirm batch approval")
 
     p_hk = sub.add_parser("hook-inject", help="Fail-closed per-turn memory recall helper for Agent prompt hooks")
+    from .cli_reflect import register_reflect_cli
+
+    register_reflect_cli(sub)
     p_hk.add_argument("--origin", default=os.environ.get("LLM_MEMORY_ORIGIN") or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}")
     p_hk.add_argument("--token-file", default=None)
     p_hk.add_argument("--format", choices=["text", "cursor-json", "antigravity-json"], default="text")
@@ -490,6 +493,10 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 raise ValueError("Pass --yes to confirm batch approve-all")
             exp_ids = [int(x.strip()) for x in args.expected_ids.split(",") if x.strip()] if args.expected_ids else None
             out = approve_all_reviews(store, ib, expected_ids=exp_ids, review_kind=args.review_kind, target_scope=args.target_scope, actor="cli")
+    elif args.cmd in ("handoff", "reflect"):
+        from .cli_reflect import run_reflect_cli
+
+        out = run_reflect_cli(args, store)
     else:
         raise SystemExit(2)
 

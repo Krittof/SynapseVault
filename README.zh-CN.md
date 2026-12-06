@@ -1,6 +1,6 @@
 # SynapseVault（突触记忆库）
 
-[English](README.md) | **简体中文** | [版本更新日志 (v2.2.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
+[English](README.md) | **简体中文** | [版本更新日志 (v2.3.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
 
 **SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
@@ -22,6 +22,9 @@
 | **豆包桌面端 (Doubao)** | **MCP 按需主动调用** | 支持 | 对话内 `memory_capture` | 在豆包「工作 → 插件 → `+ 添加` → 新建自定义连接器 (`STDIO`)」填入命令/参数/Token 保存即可 |
 
 - **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。
+- **0-Token 反思体检、滚动接力与单源 Playbook 继承（`v2.3.0`）**：
+  - 「📥 收件箱与整理」内置 **「🌙 反思体检与去重（0-Token 确定性）」** 卡片（及 CLI `synapsevault reflect`），支持极性+标识符双门控去重/冲突分流、过期 `transient` 安全清理与 `reflect_apply` 一键原子回滚；冲突裁决弹窗新增「两方都不要」与「一键全拒绝」。
+  - 支持 **项目/全局公平保障位**（`balanced` 档默认 `5` 条 / `2` 保障位 + 空槽互借）、**新会话首轮 72h 门控滚动 `handoff` 顺延**（`synapsevault handoff` / `POST /v1/handoff`）以及 **单源 Playbook 自动截断 `memory_get(#id)` 展开提示**。
 - **Web 控制台侧边栏优化（`v2.2.0`）**：左侧导航栏支持实时显示记忆库/收件箱计数角标、底部版本号与离线兜底状态，以及一键折叠/展开（`« 收起侧栏` / `»`，持久化到 `localStorage`）。
 - **自动检查更新与备份升级（`v2.1+`）**：服务启动及每 24 小时匿名检查 GitHub Release（可在设置关闭或设 `SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1`），支持预检后一键备份升级并自动重启，失败自动回滚。
 - **可选本地向量模型（Tier 1B — 仅附链接与 AI 一句话部署，常规 Release 不附带模型附件）**：

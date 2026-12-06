@@ -4,6 +4,7 @@
  */
 import { closeDialog, el, friendlyError, helpIcon, openDialog, showToast, state, t } from '../lib/api.js';
 import { openEnvReviewModal } from '../lib/env_review_modal.js';
+import { createReflectPanel } from '../lib/reflect_panel.js';
 
 export async function renderInboxView(root, { refreshStatus }) {
   const zh = state.lang === 'zh';
@@ -224,6 +225,11 @@ export async function renderInboxView(root, { refreshStatus }) {
     qList,
   );
 
-  root.append(reviewBanner, capCard, qCard);
+  const canReflect = ['admin', 'curator'].includes(state.status?.token_role || '');
+  if (canReflect) {
+    root.append(reviewBanner, createReflectPanel({ refreshStatus, onChanged: loadInbox }), capCard, qCard);
+  } else {
+    root.append(reviewBanner, capCard, qCard);
+  }
   await loadInbox();
 }

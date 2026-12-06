@@ -47,6 +47,7 @@ from .routes_admin import handle_admin_route
 from .routes_core import handle_core_route
 from .routes_dsh_compat import DshCompatBridge, handle_dsh_compat_route
 from .routes_inbox import handle_inbox_route
+from .routes_reflect import handle_reflect_route
 from .routes_update import handle_update_route, respawn_daemon_process
 
 MAX_BODY_BYTES = 8 * 1024 * 1024
@@ -298,11 +299,8 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         self._observer_lock = threading.Lock()
         self._optional_plugins: dict[str, Any] = {}
         self.routers: list[RouteHandler] = [
-            handle_dsh_compat_route,
-            handle_core_route,
-            handle_inbox_route,
-            handle_admin_route,
-            handle_update_route,
+            handle_dsh_compat_route, handle_core_route, handle_inbox_route,
+            handle_admin_route, handle_reflect_route, handle_update_route,
         ]
         super().__init__((host, port), _DaemonHandler)
 

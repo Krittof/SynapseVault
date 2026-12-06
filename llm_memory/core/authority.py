@@ -319,17 +319,33 @@ def assemble_recall_packet_entries(
     lines, used_chars, kept, kept_guaranteed = [notice], len(notice), [], []
     for item in final_list[:eff_limit]:
         slot_type = str(item.get("slot_type") or "dynamic")
-        line = format_recall_line(item, slot_type=slot_type, max_item_chars=max_item_chars)
-        if used_chars + len(line) + 1 > eff_chars:
-            avail = eff_chars - used_chars - 1
-            if slot_type == "guaranteed" and (not kept or avail >= 90):
-                line = line[: max(80, avail)]
-            else:
-                break
-        lines.append(line)
-        used_chars += len(line) + 1
         raw_content = str(item.get("content") or "")
         item_cap = min(max_item_chars, 240) if slot_type == "guaranteed" else max_item_chars
+        line = format_recall_line(item, slot_type=slot_type, max_item_chars=item_cap)
+        if used_chars + len(line) + 1 > eff_chars:
+            avail = eff_chars - used_chars - 1
+            tag_overhead = len(format_recall_line(item, slot_type=slot_type, max_item_chars=0, include_expand_hint=False))
+            hint_len = len(f"… [+{len(raw_content)} chars; call memory_get(memory_ids=[{int(item['id'])}]) for full steps]")
+            if slot_type == "guaranteed":
+                if avail - tag_overhead - hint_len >= 40:
+                    item_cap = min(item_cap, avail - tag_overhead - hint_len)
+                    line = format_recall_line(item, slot_type=slot_type, max_item_chars=item_cap, include_expand_hint=True)
+                elif avail - tag_overhead >= 20 or not kept:
+                    item_cap = min(item_cap, max(20, avail - tag_overhead))
+                    line = format_recall_line(item, slot_type=slot_type, max_item_chars=item_cap, include_expand_hint=False)
+                else:
+                    break
+            else:
+                fit_cap = avail - tag_overhead - hint_len
+                if fit_cap >= 60:
+                    item_cap = min(item_cap, fit_cap)
+                    line = format_recall_line(item, slot_type=slot_type, max_item_chars=item_cap, include_expand_hint=True)
+                    if len(line) > avail:
+                        continue
+                else:
+                    continue
+        lines.append(line)
+        used_chars += len(line) + 1
         entry = {
             "id": int(item["id"]), "version": item["version"], "suppressed_revision": item["suppressed_revision"],
             "scope": item["scope"], "kind": item["kind"], "topic": str(item.get("topic") or ""),

@@ -106,6 +106,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             trace_client=tok.client_name,
             trace_machine=tok.machine,
             trace_channel=str(body.get("trace_channel") or "recall_packet"),
+            session_id=str(body.get("session_id") or "").strip() or None,
         )
         return 200, {"ok": True, "data": res}
 

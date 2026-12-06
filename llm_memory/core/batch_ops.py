@@ -169,6 +169,18 @@ def _sanitize_filter(raw: dict[str, Any] | None, *, action: str) -> tuple[dict[s
         clean_ids = sorted({x for x in f["ids"] if type(x) is int and x > 0})
         if clean_ids:
             out["ids"] = clean_ids
+    if f.get("max_hit_count") is not None and not isinstance(f.get("max_hit_count"), bool):
+        out["max_hit_count"] = max(0, int(f["max_hit_count"]))
+    if f.get("stale_days") is not None and not isinstance(f.get("stale_days"), bool):
+        out["stale_days"] = max(1, int(f["stale_days"]))
+    if f.get("exclude_pinned") or out.get("stale_days") is not None or out.get("max_hit_count") is not None:
+        out["exclude_pinned"] = True
+    raw_ex_auth = f.get("exclude_authorities")
+    ex_auth = [validate_source_authority(a) for a in raw_ex_auth] if isinstance(raw_ex_auth, list) else []
+    if (out.get("stale_days") is not None or out.get("max_hit_count") is not None) and "human_verified" not in ex_auth:
+        ex_auth.append("human_verified")
+    if ex_auth:
+        out["exclude_authorities"] = sorted(set(ex_auth))
     out["include_suppressed"] = True if action == "restore" else bool(f.get("include_suppressed", False))
     narrow = bool(out.get("ids") or out.get("topic") or out.get("session_ref_prefix") or out.get("query_contains"))
     return out, narrow
@@ -227,6 +239,26 @@ class BatchRemediationService:
             rows = [r for r in rows if str(r.get("created_at") or "") >= f["created_after"]]
         if f.get("created_before"):
             rows = [r for r in rows if str(r.get("created_at") or "") <= f["created_before"]]
+        if f.get("max_hit_count") is not None or f.get("stale_days") is not None:
+            with self.store.db.read() as conn:
+                meta = conn.execute("SELECT value FROM library_meta WHERE key='recall_trace_enabled'").fetchone()
+                trace_cnt = int(conn.execute("SELECT COUNT(*) FROM recall_traces").fetchone()[0])
+            if (meta is not None and str(meta["value"]).strip() == "0") or trace_cnt <= 0:
+                raise ValueError("staleness/hit_count filter requires recall_traces to be enabled with recorded history")
+            rows = [r for r in rows if str(r.get("kind") or "") == "transient"]
+        if f.get("max_hit_count") is not None:
+            mhc = int(f["max_hit_count"])
+            rows = [r for r in rows if int(r.get("hit_count") or 0) <= mhc]
+        if f.get("stale_days") is not None:
+            from datetime import datetime, timedelta, timezone
+
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=int(f["stale_days"]))).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            rows = [r for r in rows if str(r.get("last_hit_at") or r.get("created_at") or "") < cutoff]
+        if f.get("exclude_pinned"):
+            rows = [r for r in rows if not bool(r.get("pinned"))]
+        if f.get("exclude_authorities"):
+            ex_set = set(f["exclude_authorities"])
+            rows = [r for r in rows if str(r.get("source_authority") or "") not in ex_set]
         if action == "restore":
             rows = [r for r in rows if bool(r.get("suppressed"))]
         elif action == "suppress":
@@ -245,6 +277,8 @@ class BatchRemediationService:
         f, narrow = _sanitize_filter(filt, action=act)
         p = dict(params or {})
 
+        if act == "forget" and (f.get("stale_days") is not None or f.get("max_hit_count") is not None):
+            raise ValueError("Permanent `forget` cannot be combined with `stale_days` or `max_hit_count`; use `suppress` instead.")
         if act == "forget" and not narrow and f.get("scope") in (None, "personal"):
             raise ValueError("Batch permanent forget across `personal` core requires a valid narrow filter (`ids`, `topic`, `session_ref_prefix`, or `query_contains`).")
 

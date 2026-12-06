@@ -41,6 +41,7 @@ def _direct_db_recall_packet(data_dir: str | None, req_body: dict[str, Any]) -> 
             mmr=req_body.get("mmr"),
             mmr_lambda=req_body.get("mmr_lambda"),
             trace_channel="hook_inject_offline",
+            session_id=str(req_body.get("session_id") or "").strip() or None,
         )
     finally:
         ret.close()
@@ -121,7 +122,7 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
                             or payload.get("message")
                             or ""
                         )
-                        conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or "").strip()
+                        conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or payload.get("session_id") or "").strip()
                         if not cwd:
                             ws_paths = payload.get("workspacePaths")
                             ws_first = str(ws_paths[0]) if isinstance(ws_paths, list) and ws_paths else ""
@@ -151,6 +152,7 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             "include_personal": True,
             "include_pinned": True,
             "trace_channel": "hook_inject",
+            "session_id": conv_id or None,
         }
         if args.limit is not None:
             req_body["limit"] = max(1, min(int(args.limit), 15))
@@ -192,7 +194,7 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             provenance = f"#{h.get('id')} v{h.get('version', 1)} {h.get('scope', 'personal')}/{h.get('kind', 'episode')}{topic_part} @{h.get('machine', 'local')}/{h.get('source_client', 'manual')} auth={auth}"
             hints = h.get("contradiction_hints") or []
             warn = f" [CONFLICT with={hints}]" if hints else ""
-            txt = str(h.get("content") or "")[:320]
+            txt = str(h.get("content") or "")
             full_len = int(h.get("full_len") or len(txt))
             if full_len > len(txt):
                 txt = f"{txt}… [+{full_len - len(txt)} chars; call memory_get(memory_ids=[{h.get('id')}]) for full steps]"

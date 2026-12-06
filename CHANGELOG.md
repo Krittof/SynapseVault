@@ -2,6 +2,33 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.3.0] - 2026-12-06
+
+### Added
+- **0-Token Reflection Hygiene & Atomic Rollback (`reflect_candidates.py`, `reflect_apply.py`, `routes_reflect.py`, `lib/reflect_panel.js`)**:
+  - Added polarity + exact-identifier gated reflection scanning (`POST /v1/reflect/preview`, CLI `synapsevault reflect`, and inline Web Console card on Inbox & Curation):
+    - High-similarity opposite-polarity pairs or identifier-mismatched pairs (e.g. port `8765` vs `9000`) are routed to explicit `contradicts` edges (never merged).
+    - High-similarity (`>= 0.80`) same-polarity, exact-identifier pairs form complete-linkage duplicate clusters with 0-token canonical merging (`supersedes` + soft-suppress), strictly exempting `pinned`, `persona`, `user_profile`, and `human_verified`.
+    - Stale `transient` zero-hit cleanup gated on BOTH `recall_trace_enabled != '0'` AND `COUNT(*) FROM recall_traces > 0`, also exposed via `BatchRemediationService` (`max_hit_count`, `stale_days`, forbidden on permanent `forget`).
+  - Extracted `llm_memory/core/batch_rollback.py` with atomic composite `reflect_apply` rollback (`POST /v1/batches/<id>/rollback`) restoring suppressed source rows and reverting created/updated relations cleanly.
+- **Cross-Session Project Continuity & Rolling Handoffs (`continuity.py`, Schema v6->v7 `hook_seen_sessions`, `POST /v1/handoff`, CLI `handoff`)**:
+  - Atomic SQLite-backed Turn-1 session detection (`PRIMARY KEY (session_id, scope)`, fail-closed when `session_id` is empty, works across daemon restarts and Direct-DB offline fallback).
+  - 3-gate anti-poisoning Turn-1 handoff injection (active `project:<slug>` + 72h TTL + continuation intent OR `>= 1` clue token/identifier overlap; silent from Turn 2 onward).
+  - `record_handoff()` creates rolling `kind='transient', topic='handoff'` cards and auto-supersedes prior active handoffs in the same project.
+- **Fair Guaranteed Guardrail Quota & Single-Source Playbook Expand Cues**:
+  - Upgraded `select_guaranteed_slots()` to fair project/global allocation with automatic slot borrowing (`balanced` preset updated to `limit=5, max_guaranteed=2, max_chars=1650`).
+  - `format_recall_line()` and `hook_inject.py` include `topic=...` in provenance and append `memory_get(memory_ids=[#id])` expand cues when long Playbooks/memories exceed the per-item budget.
+- **Auto-Curator Top-K Historical Context**:
+  - Replaced `list_memories(limit=15)` in `AutomationManager` with Top-K historical retrieval (`record_trace=False` so `hit_count` is never polluted), stopping duplicate accumulation at ingest time.
+- **Conflict Arbitration UX**:
+  - Added single-pair **Reject Both (Soft-Suppress)** (`decision="reject_both"`) and 1-click **Reject All Conflicts** (`POST /v1/reviews/conflicts/reject-all`) to the Conflict Resolution modal.
+
+### Fixed
+- Eliminated accidental double `PROJECT_SCOPE_BOOST` multiplication (`1.3225x` -> `1.15x`) in `llm_memory/core/retrieval.py`.
+- Fixed `detect_contradictions()` in `llm_memory/core/lexical.py` so negated substrings like `"不允许"` are no longer misclassified by `_POS_CUES` (`"允许"`).
+- Fixed guaranteed slot #2 silent truncation/dropping in `llm_memory/core/authority.py` and prevented expand hints from overflowing `eff_chars`.
+- Raised Auto-Curator `max_tokens` to `4096` (batch size `12`) in `llm_memory/core/automation.py` to prevent mid-JSON truncation on bilingual DeepSeek batches.
+
 ## [2.2.0] - 2026-12-06
 
 ### Added

@@ -1,8 +1,8 @@
-# SynapseVault 完整操作手册（v2.2.0）
+# SynapseVault 完整操作手册（v2.3.0）
 
 [English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
 
-本手册涵盖 **SynapseVault（突触记忆库）v2.2.0** 的日常运维、管理面板 UI（含可折叠侧边栏与实时计数角标）、**7 大 Agent 分步接入配置（Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / 豆包桌面端）**、Direct-DB 停机离线兜底、可选本地小模型下载源与 AI 一句话部署、全部 CLI 命令、21 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、模块化记忆包卸挂与加密备份恢复流程。
+本手册涵盖 **SynapseVault（突触记忆库）v2.3.0** 的日常运维、管理面板 UI（含可折叠侧边栏、实时计数角标与 **0-Token 反思体检去重卡片**）、**7 大 Agent 分步接入配置（Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / 豆包桌面端）**、**项目/全局公平保障位与新会话首轮滚动 `handoff` 顺延**、**单源 Playbook 自动展开**、Direct-DB 停机离线兜底、可选本地小模型下载源与 AI 一句话部署、全部 CLI 命令（含 `handoff` / `reflect`）、21 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、模块化记忆包卸挂与加密备份恢复流程。
 
 ---
 

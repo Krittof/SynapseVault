@@ -1,8 +1,8 @@
-# SynapseVault Full User & Operations Manual (v2.2.0)
+# SynapseVault Full User & Operations Manual (v2.3.0)
 
 [简体中文版](USER_MANUAL.zh-CN.md) | [Beginner Quick-Start Guide](BEGINNER_GUIDE.md) | [Back to README](../README.md)
 
-This manual covers daily operations for **SynapseVault (`llm-memory-local`) v2.2.0**, including the Web Console UI (with collapsible sidebar & live count badges), **step-by-step setup for all 7 supported Agents (Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / Doubao Desktop)**, Direct-DB offline fallback, optional local embedding model links & one-sentence AI deploy prompt, CLI subcommands, all 21 MCP tools, full-auto global promotion & leak guardrails, two-phase bulk remediation with rollback, modular project/topic packs, and encrypted hot backups.
+This manual covers daily operations for **SynapseVault (`llm-memory-local`) v2.3.0**, including the Web Console UI (with collapsible sidebar, live count badges, and the **0-Token Reflection Hygiene card**), **step-by-step setup for all 7 supported Agents (Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / Doubao Desktop)**, **fair project/global guaranteed slots & gated Turn-1 rolling `handoff` continuity**, **single-source Playbook expand cues**, Direct-DB offline fallback, optional local embedding model links & one-sentence AI deploy prompt, CLI subcommands (including `handoff` / `reflect`), all 21 MCP tools, full-auto global promotion & leak guardrails, two-phase bulk remediation with rollback, modular project/topic packs, and encrypted hot backups.
 
 ---
 

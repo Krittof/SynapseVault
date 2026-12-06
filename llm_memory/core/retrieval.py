@@ -463,6 +463,7 @@ class AdaptiveRetriever:
         as_of: float | None = None, include_superseded: bool = False,
         record_trace: bool = False, trace_client: str | None = None,
         trace_machine: str | None = None, trace_channel: str = "recall_packet",
+        session_id: str | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if self.store.is_paused():
@@ -488,7 +489,7 @@ class AdaptiveRetriever:
         pinned_lines: list[str] = []
         guaranteed: list[dict[str, Any]] = []
         eligible_by_id: dict[int, dict[str, Any]] = {}
-        if include_pinned:
+        if include_pinned or (session_id and project_boost_scope):
             eligible_rows = [
                 r for r in self.store.list_memories(scope=None, scopes=target_scopes, bound_machine=bound_machine, limit=500)
                 if is_record_included(gov, source_client=r.get("source_client"), machine=r.get("machine"), scope=r.get("scope"), topic=r.get("topic"))
@@ -498,13 +499,14 @@ class AdaptiveRetriever:
             if not include_superseded and eligible_rows:
                 eligible_rows, _ = filter_superseded_rows(eligible_rows, self.relations)
             eligible_by_id = {int(r["id"]): r for r in eligible_rows}
-            for k in ("persona", "user_profile"):
-                for row in [r for r in eligible_rows if r["kind"] == k][:10]:
-                    pinned_lines.append(f"[#{row['id']} v{row['version']} {row['kind']}] {row['content'][:240]}")
-            guaranteed = select_guaranteed_slots(
-                eligible_rows, project_scope=project_boost_scope,
-                max_guaranteed=eff_guaranteed, include_persona_fallback=False,
-            )
+            if include_pinned:
+                for k in ("persona", "user_profile"):
+                    for row in [r for r in eligible_rows if r["kind"] == k][:10]:
+                        pinned_lines.append(f"[#{row['id']} v{row['version']} {row['kind']}] {row['content'][:240]}")
+                guaranteed = select_guaranteed_slots(
+                    eligible_rows, project_scope=project_boost_scope,
+                    max_guaranteed=eff_guaranteed, include_persona_fallback=False,
+                )
 
         search_res = self.search(
             query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes, bound_machine=bound_machine,
@@ -514,8 +516,11 @@ class AdaptiveRetriever:
             trace_machine=trace_machine,
         )
 
+        from .continuity import prepend_turn1_handoff
+
+        dyn_results = prepend_turn1_handoff(self.store, eligible_by_id, list(search_res["results"]), project_scope=project_boost_scope, query=query, session_id=session_id, now_ts=eval_epoch)
         lines, kept, kept_guaranteed = assemble_recall_packet_entries(
-            guaranteed, search_res["results"], eligible_by_id, self.relations,
+            guaranteed, dyn_results, eligible_by_id, self.relations,
             include_pinned=include_pinned, eff_limit=eff_limit, eff_chars=eff_chars,
             max_item_chars=MAX_ITEM_CHARS, notice=RECALL_NOTICE,
         )

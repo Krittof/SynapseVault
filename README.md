@@ -1,8 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.2.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.3.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
-[![Release: v2.2.0](https://img.shields.io/badge/release-v2.2.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.2.0)
+[![Release: v2.3.0](https://img.shields.io/badge/release-v2.3.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.3.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
@@ -31,6 +31,9 @@ Stop repeating your preferences, architecture decisions, and debugging lessons e
 | **Doubao Desktop** | **On-demand MCP** | Yes | In-chat `memory_capture` | Add Custom Connector (`STDIO`) under Work Mode -> Plugins -> `+ Add` |
 
 - **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.
+- **0-Token Reflection Hygiene, Rolling Handoffs & Single-Source Playbooks (`v2.3.0`)**:
+  - Inline **🌙 Reflection Hygiene Scan (0-Token)** card in Inbox & Curation (and `synapsevault reflect` CLI): polarity + exact-identifier gated dedup/conflict split, recall-trace-gated stale `transient` pruning, and 1-click atomic `reflect_apply` rollback; Conflict Resolution modal adds **Reject Both** and **Reject All**.
+  - **Fair project/global guaranteed quota** (`balanced`: `limit=5, max_guaranteed=2, max_chars=1650` with slot borrowing), **3-gate Turn-1 rolling `handoff` continuity** (`synapsevault handoff` / `POST /v1/handoff`), and **automatic `memory_get(#id)` expand cues** for long Playbooks.
 - **Web Console Sidebar Polish (`v2.2.0`)**: Live count badges for Memories and Inbox (amber highlight when pending > 0), collapsible 64px icon-rail toggle (`« Collapse` / `»`, persisted in `localStorage`), and version + `Offline-Ready` footer.
 - **Auto-Update Checker (`v2.1+`)**: Opt-out anonymous GitHub Release check on startup & every 24h (`SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1` to disable) with backup-first 1-click upgrade and automatic rollback on failure.
 - **Optional local vector model (Tier 1B — download links + one-sentence AI deploy; no binary attachment in standard releases)**:
