@@ -23,6 +23,7 @@ from .inbox import InboxService
 from .policy import ContentBlockedError, assert_content_safe
 from .session_extractors import (
     extract_antigravity,
+    extract_workbuddy,
     extract_codex,
     extract_cursor_jsonl,
     extract_dsh,
@@ -128,7 +129,14 @@ def _resolve_agent_roots(extra_roots: list[dict[str, str]] | None = None) -> dic
     else:
         claude.extend([home / ".claude", home / ".config" / "claude"])
 
+    wb: list[Path] = []
+    if os.environ.get("WORKBUDDY_HOME", "").strip():
+        wb.append(Path(os.environ["WORKBUDDY_HOME"].strip()).expanduser() / "projects")
+    else:
+        wb.append(home / ".workbuddy" / "projects")
+
     mapping: dict[str, list[Path]] = {
+        "workbuddy": wb,
         "antigravity": agy,
         "codex": codex,
         "dsh": dsh,
@@ -245,6 +253,18 @@ def _collect_candidates(
                     )
                 )
 
+    # 4.5 WorkBuddy (projects/<project-dir>/<uuid>.jsonl, depth=1 only)
+    wb_files: list[Path] = []
+    for root in roots_by_agent.get("workbuddy", []):
+        if root.is_dir():
+            for p in root.glob("*/*.jsonl"):
+                if "subagents" not in p.parts and "tool-results" not in p.parts:
+                    wb_files.append(p)
+    wb_files = _dedup_paths(wb_files)
+    wb_files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in wb_files[:limit_per_agent]:
+        found.append(SessionCandidate("workbuddy", p, mtime=p.stat().st_mtime))
+
     # 5. Claude Code / Desktop
     claude_files: list[Path] = []
     for root in roots_by_agent.get("claude", []):
@@ -257,7 +277,7 @@ def _collect_candidates(
         found.append(SessionCandidate("claude", p, mtime=p.stat().st_mtime))
 
     # 6. Any custom / additional agents configured in extra_roots or custom_dir
-    builtin = {"antigravity", "codex", "dsh", "cursor", "claude"}
+    builtin = {"antigravity", "codex", "dsh", "cursor", "claude", "workbuddy"}
     supported_exts = {".jsonl", ".ndjson", ".json", ".md", ".txt", ".zstd", ".zst", ".gz"}
     for ag, roots in roots_by_agent.items():
         if ag in builtin:
@@ -289,6 +309,8 @@ def _extract_candidate(cand: SessionCandidate, *, max_msgs: int = 200) -> tuple[
         return extract_dsh(cand.path, max_msgs=max_msgs)
     if cand.agent == "cursor":
         return extract_cursor_jsonl(cand.path, max_msgs=max_msgs)
+    if cand.agent == "workbuddy":
+        return extract_workbuddy(cand.path, max_msgs=max_msgs)
     return extract_generic_file(cand.path, max_msgs=max_msgs)
 
 

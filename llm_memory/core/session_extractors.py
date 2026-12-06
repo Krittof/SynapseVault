@@ -184,6 +184,40 @@ def extract_codex(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[st
     return title, workspace, msgs
 
 
+def extract_workbuddy(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
+    """Extract user turns from a WorkBuddy session JSONL (depth-1 under ~/.workbuddy/projects/<dir>/)."""
+    workspace = ""
+    msgs: list[str] = []
+    for line in iter_jsonl_lines(path):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict) or rec.get("type") != "message":
+            continue
+        if not workspace:
+            cwd = rec.get("cwd")
+            if isinstance(cwd, str) and cwd.strip():
+                workspace = ws_name_from_cwd(cwd)
+        msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+        role = rec.get("role") or msg.get("role")
+        if role not in ("user", "human"):
+            continue
+        raw = rec.get("content")
+        if raw is None:
+            raw = msg.get("content")
+        cleaned = clean_user_text(_extract_content_text(raw))
+        if cleaned and (not msgs or msgs[-1] != cleaned):
+            msgs.append(cleaned)
+            if len(msgs) >= max_msgs:
+                break
+    title = make_title(msgs[0], path.stem) if msgs else ""
+    return title, workspace, msgs
+
+
 def extract_antigravity(path: Path, *, max_msgs: int = 200) -> tuple[str, str, list[str]]:
     msgs: list[str] = []
     for line in iter_jsonl_lines(path):
