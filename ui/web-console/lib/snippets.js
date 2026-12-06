@@ -240,7 +240,7 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
         `  LLM_MEMORY_TOKEN = ${tok}`,
         `  PYTHONPATH = ${repo}`,
         '# 可选环境变量（如需自定义数据目录并启用停机 Direct-DB 离线兜底）:',
-        '#   LLM_MEMORY_DATA_DIR = <你的数据目录，如 D:\\LLMMemory\\data-local>',
+        '#   LLM_MEMORY_DATA_DIR = <你的数据目录，如 D:\\SynapseVault\\data>',
         '# 说明：保存后在「工作 -> 本地电脑」模式下即可调用 synapsevault 的 21 个 MCP 工具。',
       ].join('\n')
       : [

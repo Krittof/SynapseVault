@@ -15,13 +15,8 @@ STDLIB_NAMES = set(sys.stdlib_module_names) | {"__future__"}
 
 # Private paths that MUST NEVER appear in any v2 source, UI, optional, migration, or deploy file
 FORBIDDEN_PRIVATE_PATTERNS = (
-    re.compile(r"C:\\Users\\22531", re.IGNORECASE),
-    re.compile(r"C:/Users/22531", re.IGNORECASE),
-    re.compile(r"D:\\dsh\b", re.IGNORECASE),
-    re.compile(r"D:/dsh\b", re.IGNORECASE),
-    re.compile(r"D:\\LSM\b", re.IGNORECASE),
-    re.compile(r"D:/LSM\b", re.IGNORECASE),
-    re.compile(r"D:\\CodexHome", re.IGNORECASE),
+    re.compile(r"C:\\Users\\[0-9]{4,}", re.IGNORECASE),
+    re.compile(r"C:/Users/[0-9]{4,}", re.IGNORECASE),
     re.compile(r"local-shell-mcp", re.IGNORECASE),
 )
 

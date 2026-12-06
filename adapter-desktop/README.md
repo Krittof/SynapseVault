@@ -22,7 +22,7 @@ separate. Existing user hosts are never automatically restarted or closed.
 For manual installation, use the native desktop Plugins page ("插件"), then
 Add plugin ("添加插件"). The specification must be an absolute `link:` path:
 
-`link:D:/DSHMemory/adapter-desktop`
+`link:/path/to/SynapseVault/adapter-desktop`
 
 `pluginManager.inspect` should return `status=accepted`, `kind=path`, and a true
 bundle flag. `pluginManager.installBundle` performs `pnpm add <spec>` in that

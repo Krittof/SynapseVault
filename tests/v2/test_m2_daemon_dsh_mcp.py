@@ -308,7 +308,7 @@ class TestM2DaemonDshAndMCP(unittest.TestCase):
             publish=True,
         )
 
-        # 1. Execute REAL unmodified D:\DSHMemory\adapter\index.mjs and adapter\host-recall.mjs via Node.js!
+        # 1. Execute real unmodified adapter/index.mjs and adapter/host-recall.mjs via Node.js!
         node_script = r"""
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
