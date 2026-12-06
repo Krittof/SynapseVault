@@ -3,7 +3,7 @@
  * Encrypted Hot Backup, and Optional Persona Observer Toggle (default OFF).
  */
 import { el, friendlyError, helpIcon, showToast, state, t } from '../lib/api.js';
-import { buildUpdateSettingsCard } from '../lib/update_panel.js';
+import { buildAutostartCard, buildUpdateSettingsCard } from '../lib/update_panel.js';
 
 export async function renderSettingsView(root, { refreshStatus }) {
   const zh = state.lang === 'zh';
@@ -491,7 +491,8 @@ export async function renderSettingsView(root, { refreshStatus }) {
   };
   oCard.append(el('h3', {}, [t('settings.observerTitle'), helpIcon('personaObserver')]), oBody);
 
+  const { card: asCard, load: loadAutostart } = buildAutostartCard();
   const { card: uCard, load: loadUpdate } = buildUpdateSettingsCard({ refreshStatus });
-  root.append(uCard, rCard, eCard, aCard, bCard, oCard);
-  await Promise.all([loadUpdate(), loadBudget(), loadEmbed(), loadAutomation(), loadObserver()]);
+  root.append(asCard, uCard, rCard, eCard, aCard, bCard, oCard);
+  await Promise.all([loadAutostart(), loadUpdate(), loadBudget(), loadEmbed(), loadAutomation(), loadObserver()]);
 }

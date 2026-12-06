@@ -72,10 +72,19 @@
         <span id="authTokenLabel">Bearer Token</span>
         <input type="password" id="authTokenInput" placeholder="lm2_..." autocomplete="off" />
       </label>
-      <label class="row" style="cursor:pointer;margin:6px 0 10px;">
+      <label class="row" style="cursor:pointer;margin:6px 0 6px;">
         <input type="checkbox" id="authRememberChk" checked />
         <span class="muted" id="authRememberLabel">在此浏览器记住 Token（关闭标签页免重输）</span>
       </label>
+      <div class="hint-box" style="margin:6px 0 12px;border-color:rgba(251,191,36,0.45);">
+        <label class="row" style="cursor:pointer;margin-bottom:4px;">
+          <input type="checkbox" id="authAutostartChk" checked />
+          <strong id="authAutostartLabel" style="font-size:13px;">同时开启开机后台自启（免管理员、无黑框）</strong>
+        </label>
+        <div id="authAutostartWarn" style="font-size:12px;color:var(--warn);line-height:1.5;">
+          ⚠ 重要提示：不打开/未运行记忆库守护进程时，各 Agent 无法实现自动召回与记忆注入（后台仅占 ~17–25 MB 内存、0 显存，强烈建议开启）。
+        </div>
+      </div>
       <div class="row-end">
         <button class="btn hidden" id="authCancelBtn" type="button">Cancel</button>
         <button class="btn btn-primary" id="authConnectBtn" type="button">Connect</button>

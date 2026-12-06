@@ -99,6 +99,14 @@ function renderChrome() {
   if (cancelBtn) cancelBtn.textContent = t('common.cancel');
   const remLbl = document.getElementById('authRememberLabel');
   if (remLbl) remLbl.textContent = zh ? '在此浏览器记住 Token（关闭标签页免重输）' : 'Remember token in this browser (skip re-entry on new tabs)';
+  const asLbl = document.getElementById('authAutostartLabel');
+  if (asLbl) asLbl.textContent = zh ? '同时开启开机后台自启（免管理员、无黑框）' : 'Enable background autostart on login (no admin required)';
+  const asWarn = document.getElementById('authAutostartWarn');
+  if (asWarn) {
+    asWarn.textContent = zh
+      ? '⚠ 重要提示：不打开/未运行记忆库守护进程时，各 Agent 无法实现自动召回与记忆注入（后台仅占 ~17–25 MB 内存、0 显存，强烈建议开启）。'
+      : '⚠ Important: Agents cannot auto-recall or inject memories when the local SynapseVault daemon is not running (~17–25 MB RAM, 0 VRAM). Autostart is strongly recommended.';
+  }
   syncAuthDismissControls();
 
   const nav = document.getElementById('navTabs');
@@ -321,6 +329,10 @@ async function boot() {
       const remember = Boolean(document.getElementById('authRememberChk')?.checked);
       if (remember) localStorage.setItem('llmmem.token', val);
       else localStorage.removeItem('llmmem.token');
+      const wantAutostart = Boolean(document.getElementById('authAutostartChk')?.checked);
+      if (wantAutostart && state.status?.token_role === 'admin') {
+        state.api.request('PUT', '/v1/config/autostart', { enabled: true }).catch(() => {});
+      }
       syncAuthDismissControls();
       renderActiveView();
     } else {

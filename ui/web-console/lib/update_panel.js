@@ -279,3 +279,64 @@ export function buildUpdateSettingsCard({ refreshStatus } = {}) {
 
   return { card, load };
 }
+
+export function buildAutostartCard() {
+  const zh = state.lang === 'zh';
+  const card = el('div', { className: 'card' });
+  const statusPill = el('span', { className: 'pill', text: zh ? '检测中...' : 'Checking...' });
+  const pathEl = el('p', { className: 'muted', style: 'margin:6px 0 0;font-size:12px;word-break:break-all;' });
+  const toggleBtn = el('button', { className: 'btn btn-sm btn-primary', text: zh ? '开启开机自启' : 'Enable Autostart' });
+  let curEnabled = false;
+
+  const renderState = (info) => {
+    curEnabled = Boolean(info?.enabled);
+    statusPill.className = curEnabled ? 'pill pill-ok' : 'pill pill-warn';
+    statusPill.textContent = curEnabled
+      ? (zh ? '✓ 已开启开机自启（后台无窗常驻）' : '✓ Autostart Enabled (headless)')
+      : (zh ? '未开启开机自启' : 'Autostart Disabled');
+    toggleBtn.className = curEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
+    toggleBtn.textContent = curEnabled
+      ? (zh ? '关闭开机自启' : 'Disable Autostart')
+      : (zh ? '一键开启开机自启' : 'Enable Autostart');
+    pathEl.textContent = info?.path ? `${zh ? '启动项路径：' : 'Startup entry: '}${info.path}` : '';
+  };
+
+  toggleBtn.addEventListener('click', async () => {
+    toggleBtn.disabled = true;
+    try {
+      const next = !curEnabled;
+      const res = await state.api.request('PUT', '/v1/config/autostart', { enabled: next });
+      renderState(res);
+      showToast(next
+        ? (zh ? '已开启开机后台自启（免管理员、无黑框）' : 'Background autostart enabled')
+        : (zh ? '已关闭开机自启' : 'Background autostart disabled'));
+    } catch (e) {
+      showToast(friendlyError(e));
+    } finally {
+      toggleBtn.disabled = false;
+    }
+  });
+
+  const load = async () => {
+    try {
+      const info = await state.api.request('GET', '/v1/config/autostart');
+      renderState(info);
+    } catch (e) {
+      pathEl.textContent = friendlyError(e);
+    }
+  };
+
+  card.append(
+    el('h3', { text: zh ? '开机自启与后台常驻（确保自动注入始终生效）' : 'Startup & Background Daemon (Required for Auto-Injection)' }),
+    el('div', {
+      className: 'hint-box',
+      style: 'margin:0 0 10px;border-color:rgba(251,191,36,0.5);color:var(--warn);font-size:13px;line-height:1.55;',
+      text: zh
+        ? '⚠ 重要说明：不打开 / 未运行本地记忆库守护进程时，各 Agent 无法实现自动召回与记忆注入（会安全静默跳过，不会带入长期记忆）。开启开机自启后，守护进程在登录系统时自动后台无窗常驻（~17–25 MB 内存、0 显存，无需管理员权限）。'
+        : '⚠ Important: Agents cannot auto-recall or inject memories when the local SynapseVault daemon is not running (hooks fail closed silently). Enabling autostart keeps the daemon running headlessly at login (~17–25 MB RAM, 0 VRAM, no admin required).',
+    }),
+    el('div', { className: 'row-between', style: 'flex-wrap:wrap;gap:8px;' }, [statusPill, toggleBtn]),
+    pathEl,
+  );
+  return { card, load };
+}

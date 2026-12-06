@@ -6,6 +6,9 @@ This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.3
 
 ---
 
+> [!IMPORTANT]
+> **Daemon Required for Automatic Injection**: Agents cannot perform automatic memory recall or injection unless the local SynapseVault daemon is running (hooks fail closed silently when stopped). Enable **Background Autostart on Login** in the Web Console login modal or **Settings -> Startup & Background Daemon** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM).
+
 ## 1. Management UI Locations & How to Open Them
 
 SynapseVault ships with **two local-only management interfaces** bound strictly to `127.0.0.1` (zero external CDNs, zero telemetry):

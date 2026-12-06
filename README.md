@@ -15,6 +15,9 @@ Stop repeating your preferences, architecture decisions, and debugging lessons e
 
 > **Working across multiple machines or a team?** `SynapseVault` is 100% free & MIT for single-machine local use. Need `< 15 ms` offline cross-device sync (Work Laptop ↔ Home Desktop ↔ VPS) over Tailscale/HTTPS + Team RBAC? See **[SynapseVault Pro (Self-Hosted Hub)](#free-local-track-1-vs-self-hosted-hub-pro-track-2)**.
 
+> [!IMPORTANT]
+> **The local SynapseVault daemon MUST be running for automatic memory recall & injection to work.** If the daemon is closed or not started, hooks fail closed silently (chats continue normally, but **no long-term memories will be injected**). Enable **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) directly in the Web Console login modal or **Settings -> Startup & Background Daemon**.
+
 ### Supported Agents & Automatic Recall Matrix (`v2.1.1`)
 
 | Agent | Automatic First-Turn & Per-Turn Injection | Active MCP Tools (21) | Read-Only History Capture |

@@ -388,6 +388,23 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         return 200, {"ok": True, "data": res}
 
     # --- Automation: Incremental Auto-Watcher + Cloud/Local LLM Auto-Curator ---
+    if path == "/v1/config/autostart" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.autostart import autostart_status
+
+        return 200, {"ok": True, "data": autostart_status()}
+
+    if path == "/v1/config/autostart" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "governance_manage")
+        from ..core.autostart import set_autostart
+
+        body = ctx.read_json()
+        if "enabled" not in body or type(body["enabled"]) is not bool:
+            raise ValueError("enabled (boolean) is required")
+        host, port = s.server_address[:2]
+        res = set_autostart(body["enabled"], data_dir=store.db_path.parent, host=str(host), port=int(port))
+        return 200, {"ok": True, "data": res}
+
     if path == "/v1/config/automation" and method == "GET":
         tokens.authorize(tok, "embedding_config")
         return 200, {"ok": True, "data": s.automation.public_config()}
