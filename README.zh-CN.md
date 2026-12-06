@@ -1,27 +1,35 @@
 # SynapseVault（突触记忆库）
 
-[English](README.md) | **简体中文** | [版本更新日志 (v2.1.1)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
+[English](README.md) | **简体中文** | [版本更新日志 (v2.2.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
 
 **SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
-让你在 **Cursor**、**Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek Harness (`dsh`)** 及任意 MCP 客户端之间自由切换，不再反复重复你的个人习惯、项目架构决策和排错结论。
+让你在 **Cursor**、**Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek Harness (`dsh`)**、**WorkBuddy（腾讯）**、**豆包桌面端 (Doubao)** 及任意 MCP 客户端之间自由切换，不再反复重复你的个人习惯、项目架构决策和排错结论。
 
 > [!IMPORTANT]
-> **必须保持本地记忆库守护进程处于运行状态，各 Agent 才能实现自动召回与记忆注入。** 如果未打开或关闭了记忆库守护进程，Hook 会安全静默跳过（不影响正常对话，但**无法自动注入任何长期记忆**）。强烈建议在 Web 控制台登录弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存）。
+> **守护进程常驻与 Direct-DB 离线兜底（`v2.2.0`）**：`v2.2.0` 起，MCP (`mcp_stdio`) 与 Hook (`hook_inject`) 在配置了 `LLM_MEMORY_DATA_DIR` / `--data-dir` 时，若本地守护进程未运行会**自动降级直连本地 SQLite 离线兜底**。但仍强烈建议在 Web 控制台登录弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存），以保持 Web 控制台、定时 LLM 自动整理与毫秒级热召回始终在线。
 
-### 5 大 Agent 自动注入与接入能力对照（`v2.1.1`）
+### 7 大 Agent 自动注入与接入能力对照（`v2.2.0`）
 
-| 客户端 | 首轮 & 每轮自动注入 | 21 工具标准 MCP | 只读历史扫描 / 自动监听 |
-| :--- | :--- | :---: | :---: |
-| **Antigravity** | **支持** — 内置插件包 [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault)（`PreInvocation` 钩子 + 同轮去重） | 支持 | 支持 |
-| **Claude Code** | **支持** — `UserPromptSubmit` Hook（`hook-inject`） | 支持 | 支持 |
-| **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 |
-| **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 |
-| **OpenAI Codex** | **规则驱动** *（Codex 暂无原生逐轮 Hook）* — 控制台提供硬触发 `AGENTS.md` 模板（轻调 `memory_index` ~15 Token/条） | 支持 | 支持 *（后台只读兜底防漏记）* |
+| 客户端 | 首轮 & 每轮自动注入 | 21 工具标准 MCP | 只读历史扫描 / 自动监听 | 接入要点（详参[操作手册 §3.6](docs/USER_MANUAL.zh-CN.md#36-各-agent-分步配置指南7-大客户端实测流程)） |
+| :--- | :--- | :---: | :---: | :--- |
+| **Antigravity** | **支持** — 内置插件包 [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault)（`PreInvocation` 钩子 + 同轮去重） | 支持 | 支持 | 复制插件目录到 `~/.gemini/config/plugins/synapsevault` 启用 |
+| **Claude Code** | **支持** — `UserPromptSubmit` Hook（`hook-inject`） | 支持 | 支持 | 控制台一键写入 Hook + MCP |
+| **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 | 控制台一键写入 `~/.cursor/mcp.json` + Hook |
+| **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 | 控制台一键写入 `cordis.patch.yml` |
+| **OpenAI Codex** | **规则驱动** *（暂无原生逐轮 Hook）* — 控制台提供硬触发 `AGENTS.md` 模板（轻调 `memory_index` ~15 Token/条） | 支持 | 支持 *（自动监听兜底）* | 一键写入 `~/.codex/config.toml` + 复制规则模板 |
+| **WorkBuddy（腾讯）** | **MCP 按需主动调用** | 支持 | 规划中 | 控制台一键写入 `~/.workbuddy/mcp.json`，在 WorkBuddy「自定义连接器」点 **「信任」** 即启用 `21/21` 工具 |
+| **豆包桌面端 (Doubao)** | **MCP 按需主动调用** | 支持 | 对话内 `memory_capture` | 在豆包「工作 → 插件 → `+ 添加` → 新建自定义连接器 (`STDIO`)」填入命令/参数/Token 保存即可 |
 
 - **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。
+- **Web 控制台侧边栏优化（`v2.2.0`）**：左侧导航栏支持实时显示记忆库/收件箱计数角标、底部版本号与离线兜底状态，以及一键折叠/展开（`« 收起侧栏` / `»`，持久化到 `localStorage`）。
 - **自动检查更新与备份升级（`v2.1+`）**：服务启动及每 24 小时匿名检查 GitHub Release（可在设置关闭或设 `SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1`），支持预检后一键备份升级并自动重启，失败自动回滚。
-- **可选本地向量模型（Tier 1B）**：运行 `python deploy/fetch_local_model.py` 即可下载并校验推荐的 `Qwen3-Embedding-0.6B`（Q8_0 GGUF，约 610 MiB，Apache-2.0，支持断点续传、读取 `HTTPS_PROXY`）。下载源默认依次自动尝试：HuggingFace 官方 -> hf-mirror.com 镜像 -> 本项目 [GitHub Release 附件](https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b)；可用 `--source hf|hf-mirror|github` 指定，`--list-sources` 查看链接。模型**刻意不打进仓库和 Release 压缩包**（GitHub 单文件 100 MB 上限，且自升级包限制 80 MB）；另需安装 llama.cpp 提供 `llama-server`，再把两个路径填入「设置 -> Tier 1B」。该模型仅用于向量检索，不能用于「LLM 自动整理」（整理请用 ≥ 7B 对话模型或云端 API）。
+- **可选本地向量模型（Tier 1B — 仅附链接与 AI 一句话部署，常规 Release 不附带模型附件）**：
+  - 推荐模型：`Qwen3-Embedding-0.6B-Q8_0.gguf`（约 610 MiB，Apache-2.0，SHA-256 `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`），仅用于纯离线跨语种语义补盲（默认 Tier 0 无需下载）。
+  - 直接下载源：[HuggingFace 官方](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf) ｜ [HF-Mirror 国内高速镜像](https://hf-mirror.com/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf) ｜ [GitHub 独立模型 Release](https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b)，或运行 `python deploy/fetch_local_model.py`（支持 `--source hf|hf-mirror|github` 与断点续传）。
+  - **AI 一句话部署**（复制给任意编程 Agent 即可全自动完成）：
+    > `请帮我为本机 SynapseVault 配置 Tier 1B 本地离线向量检索：运行 python deploy/fetch_local_model.py（网络慢时用 --source hf-mirror）下载并校验 Qwen3-Embedding-0.6B-Q8_0.gguf，安装或定位 llama.cpp 的 llama-server，把两者路径写入 SynapseVault 的 Tier 1B 设置并执行一次 backfill 验证。`
+  - *注意：该模型仅用于向量检索，不能用于「LLM 自动整理」（自动整理请用 ≥ 7B 对话模型或云端 API）。*
 
 ---
 

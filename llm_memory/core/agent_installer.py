@@ -163,12 +163,11 @@ def _resolve_default_target(agent_id: str) -> tuple[Path, str, str]:
         pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "yaml", "重启 DeepSeek Harness (dsh) 后每轮自动召回与捕获立即生效。"
     if ag == "workbuddy":
-        cands = []
         if os.environ.get("WORKBUDDY_HOME"):
-            cands.append(Path(os.environ["WORKBUDDY_HOME"]).expanduser() / "mcp.json")
-        cands.append(home / ".workbuddy" / "mcp.json")
-        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
-        return pick, "json", "写入后请打开 WorkBuddy -> 连接器管理 -> 找到 llm_memory 点击「信任并启用」即可生效。"
+            pick = Path(os.environ["WORKBUDDY_HOME"]).expanduser() / "mcp.json"
+        else:
+            pick = home / ".workbuddy" / "mcp.json"
+        return pick, "json", "写入后请打开 WorkBuddy -> 专家·技能·连接器 -> 连接器 -> 自定义连接器 -> 对 llm_memory 点击「信任」即可生效。"
     raise ValueError(f"Unsupported agent '{agent_id}'. Supported: {', '.join(SUPPORTED_AGENTS)}")
 
 

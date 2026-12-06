@@ -25,6 +25,19 @@ const TABS = [
 
 state.theme = localStorage.getItem('llmmem.theme') === 'light' ? 'light' : 'dark';
 document.documentElement.dataset.theme = state.theme;
+state.sidebarCollapsed = localStorage.getItem('llmmem.sidebarCollapsed') === '1';
+
+function syncSidebarLayout() {
+  const layout = document.querySelector('.layout');
+  if (layout) layout.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
+}
+
+function toggleSidebar() {
+  state.sidebarCollapsed = !state.sidebarCollapsed;
+  localStorage.setItem('llmmem.sidebarCollapsed', state.sidebarCollapsed ? '1' : '0');
+  syncSidebarLayout();
+  renderSidebar();
+}
 
 function syncThemeButton() {
   const btn = document.getElementById('themeBtn');
@@ -104,22 +117,63 @@ function renderChrome() {
   const asWarn = document.getElementById('authAutostartWarn');
   if (asWarn) {
     asWarn.textContent = zh
-      ? '⚠ 重要提示：不打开/未运行记忆库守护进程时，各 Agent 无法实现自动召回与记忆注入（后台仅占 ~17–25 MB 内存、0 显存，强烈建议开启）。'
-      : '⚠ Important: Agents cannot auto-recall or inject memories when the local SynapseVault daemon is not running (~17–25 MB RAM, 0 VRAM). Autostart is strongly recommended.';
+      ? '💡 提示：v2.2+ 的 MCP / CLI 已支持停机时自动直连本地 SQLite 离线兜底；但开启开机自启可保持 Web 控制台、定时自动整理与毫秒级热召回随时就绪（仅占 ~17–25 MB 内存、0 显存，推荐开启）。'
+      : '💡 Tip: v2.2+ MCP/CLI auto-falls back to direct SQLite offline if the daemon is stopped, but keeping autostart enabled (~17–25 MB RAM, 0 VRAM) keeps the Web Console, auto-curator, and warm recall ready.';
   }
   syncAuthDismissControls();
+  syncSidebarLayout();
+  renderSidebar();
+}
 
+function renderSidebar() {
+  const zh = state.lang === 'zh';
   const nav = document.getElementById('navTabs');
+  if (!nav) return;
   nav.innerHTML = '';
+  const counts = state.status?.counts || {};
+  const badgeMap = {
+    memories: counts.active != null ? { text: String(counts.active), warn: false } : null,
+    inbox: counts.inbox_pending > 0 ? { text: String(counts.inbox_pending), warn: true } : null,
+  };
   for (const tab of TABS) {
+    const label = t(`nav.${tab.id}`);
+    const badge = badgeMap[tab.id];
+    const children = [
+      el('span', { text: tab.icon }),
+      el('span', { className: 'nav-label', text: label }),
+    ];
+    if (badge) {
+      children.push(el('span', {
+        className: `nav-badge${badge.warn ? ' nav-badge-warn' : ''}`,
+        text: badge.text,
+      }));
+    }
     nav.appendChild(
       el('button', {
         type: 'button',
         className: `nav-btn${state.activeTab === tab.id ? ' active' : ''}`,
+        title: label,
         onClick: () => navigateTo(tab.id),
-      }, [el('span', { text: tab.icon }), el('span', { text: t(`nav.${tab.id}`) })]),
+      }, children),
     );
   }
+  nav.appendChild(el('div', { className: 'sidebar-spacer' }));
+  const ver = state.status?.version ? `v${state.status.version}` : '';
+  const footer = el('div', { className: 'sidebar-footer' }, [
+    el('div', {
+      className: 'sidebar-meta',
+      title: zh ? '支持守护进程停机时自动切换 Direct-DB 离线兜底' : 'Direct-DB offline fallback ready when daemon is stopped',
+      text: `${ver ? `${ver} · ` : ''}${zh ? '离线兜底就绪' : 'Offline-Ready'}`,
+    }),
+    el('button', {
+      type: 'button',
+      className: 'sidebar-collapse-btn',
+      title: state.sidebarCollapsed ? (zh ? '展开侧边栏' : 'Expand sidebar') : (zh ? '收起侧边栏' : 'Collapse sidebar'),
+      text: state.sidebarCollapsed ? '»' : (zh ? '« 收起侧栏' : '« Collapse'),
+      onClick: toggleSidebar,
+    }),
+  ]);
+  nav.appendChild(footer);
 }
 
 function renderStatusBar() {
@@ -204,6 +258,7 @@ function renderStatusBar() {
   if (s.global_pause) pills.appendChild(el('span', { className: 'pill pill-danger', text: zh ? '已暂停' : 'PAUSED' }));
   pauseBtn.textContent = s.global_pause ? t('common.pauseOn') : t('common.pauseOff');
   pauseBtn.className = s.global_pause ? 'btn btn-sm btn-danger' : 'btn btn-sm';
+  renderSidebar();
 }
 
 export async function refreshStatus({ suppressAutoReview = false } = {}) {

@@ -1,13 +1,15 @@
-# SynapseVault Full User & Operations Manual (v1.3.0)
+# SynapseVault Full User & Operations Manual (v2.2.0)
 
 [简体中文版](USER_MANUAL.zh-CN.md) | [Beginner Quick-Start Guide](BEGINNER_GUIDE.md) | [Back to README](../README.md)
 
-This manual covers daily operations for **SynapseVault (`llm-memory-local`) v1.3.0**, including management UI locations, CLI subcommands, all 20 MCP tools, full-auto global promotion & leak guardrails, single-item reclassify/promote & two-phase bulk remediation with rollback, adaptive dynamic cutoff injection, 4-tier source authority, modular project/topic packs, and encrypted hot backups.
+This manual covers daily operations for **SynapseVault (`llm-memory-local`) v2.2.0**, including the Web Console UI (with collapsible sidebar & live count badges), **step-by-step setup for all 7 supported Agents (Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / Doubao Desktop)**, Direct-DB offline fallback, optional local embedding model links & one-sentence AI deploy prompt, CLI subcommands, all 21 MCP tools, full-auto global promotion & leak guardrails, two-phase bulk remediation with rollback, modular project/topic packs, and encrypted hot backups.
 
 ---
 
 > [!IMPORTANT]
-> **Daemon Required for Automatic Injection**: Agents cannot perform automatic memory recall or injection unless the local SynapseVault daemon is running (hooks fail closed silently when stopped). Enable **Background Autostart on Login** in the Web Console login modal or **Settings -> Startup & Background Daemon** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM).
+> **Daemon Autostart & Direct-DB Offline Fallback (`v2.2.0`)**:
+> - Starting in `v2.2.0`, MCP (`mcp_stdio`) and Hook (`hook_inject`) automatically fall back to **Direct-DB local SQLite** when the daemon is stopped (as long as `LLM_MEMORY_DATA_DIR` / `--data-dir` is set or default path is used).
+> - Enabling **Background Autostart on Login** in the Web Console login modal or **Settings -> Startup & Background Daemon** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) is still strongly recommended to keep the Web Console, scheduled LLM Auto-Curator, background vector sync, and sub-10ms warm recall always ready.
 
 ## 1. Management UI Locations & How to Open Them
 
@@ -28,11 +30,13 @@ SynapseVault ships with **two local-only management interfaces** bound strictly 
   3. Open **`http://127.0.0.1:8775/`** in any browser (replace `8775` if you started with a custom `--port`), paste the `lm2_...` token, and click **Connect**.
   4. Use the top-right buttons anytime to toggle **English / 中文** or open **`? Quick Guide`**.
 
-#### Web Console 7-Tab Overview
+#### Web Console 7-Tab & Sidebar Overview
+
+- **Sidebar Polish (`v2.2.0`)**: The left navigation rail shows live badges for **🧠 Memories** (active count) and **📥 Inbox** (amber highlight when pending drafts > 0), includes a **`« Collapse` / `»`** toggle persisted in `localStorage` for compact 64px icon-rail mode on narrow screens, and shows version + `Offline-Ready` status in the footer.
 
 | Tab | Module | Key Capabilities |
 | :--- | :--- | :--- |
-| **⚡ Agent Mounts** | `ui/web-console/views/agents.js` | Generate copy-ready configs for Cursor, Claude, Codex, Antigravity, `dsh`, or custom Agents; switch Mode A / B / A+B; toggle client access live; strictly read-only historical session scan & selective import |
+| **⚡ Agent Mounts** | `ui/web-console/views/agents.js` | Generate or 1-click write configs for Antigravity, Cursor, Claude, Codex, `dsh`, **WorkBuddy (Tencent)**, **Doubao Desktop**, or custom Agents; switch Mode A / B / A+B; toggle client access live; strictly read-only historical session scan & selective import |
 | **🧠 Memories** | `ui/web-console/views/memories.js` | Bilingual search, filter by scope/kind/client, inspect revision history, CAS-locked edit, soft suppress/restore, permanent forget (tombstone) |
 | **🗂 Topics** | `ui/web-console/views/topics.js` | Browse memories grouped dynamically by topic |
 | **📥 Inbox & Curation** | `ui/web-console/views/inbox.js` | Review captured/imported raw drafts, curate into official memories, or skip |
@@ -164,7 +168,43 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. Complete 20-Tool MCP Reference
+## 3.6 Per-Agent Configuration Guide (All 7 Supported Clients)
+
+> Prerequisite: run `pip install --no-deps -e .`, start the daemon, open `http://127.0.0.1:8775/`, and issue a scoped token per client in **⚡ Agent Mounts** (or use **⚡ 1-Click Auto-Write** where supported).
+
+| Client | Recommended Mode | Verified Step-by-Step Setup |
+| :--- | :--- | :--- |
+| **Antigravity** | Bundled Plugin (Auto-Inject + MCP) | Copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault` and enable **SynapseVault** in Customizations to activate `PreInvocation` auto-inject (with same-turn dedup), 21 MCP tools, and conflict rules. |
+| **Cursor** | Hook Auto-Inject + MCP | Click **1-Click Auto-Write** in **⚡ Agent Mounts** (merges `~/.cursor/mcp.json` and `beforeSubmitPrompt` hook with automatic `.bak` backup) and restart Cursor. |
+| **Claude Code / Desktop** | Hook Auto-Inject + MCP | Click **1-Click Auto-Write** in **⚡ Agent Mounts** (merges `UserPromptSubmit` hook and MCP JSON) and restart Claude. |
+| **OpenAI Codex** | Standard MCP (TOML) + Hard-Trigger Rule | Auto-write `[mcp_servers.synapsevault]` into `~/.codex/config.toml`, then copy the Web Console's `AGENTS.md` hard-trigger snippet (`memory_index` ~15 tokens/item) into your global or project `AGENTS.md`. |
+| **DeepSeek Harness (`dsh`)** | Native Host Bridge + MCP | Auto-write `cordis.patch.yml` (Web/Desktop profiles supported) to enable native `/api/host-recall/query` injection and standard MCP. |
+| **WorkBuddy (Tencent)** | 1-Click `mcp.json` + UI Trust Confirm | 1. In **⚡ Agent Mounts**, select **WorkBuddy** and click **⚡ 1-Click Auto-Write** (safely merges `~/.workbuddy/mcp.json`).<br>2. Open WorkBuddy -> **Experts · Skills · Connectors -> Connectors -> Custom Connectors (top-right) -> MCP Service Management**.<br>3. Locate `llm_memory` and click **Trust** (one-time WorkBuddy security confirmation); once the green dot shows **`21/21 tools enabled`**, it is live. |
+| **Doubao Desktop** | Custom Connector (`STDIO`) | 1. In **⚡ Agent Mounts**, select **Doubao Desktop** and issue a token.<br>2. Open Doubao Desktop -> **Work Mode -> Plugins -> `+ Add` (top-right) -> New Custom Connector**.<br>3. Set **Server Name** to `synapsevault` and **Transport** to **`STDIO`**.<br>4. Set **Command** to your Python executable (`python` or full `python.exe` path).<br>5. Under **Args**, click `+ Add` twice: `-m` and `llm_memory.clients.mcp_stdio`.<br>6. Under **Env**, click `+ Add` and set `LLM_MEMORY_TOKEN = <token>` (optionally add `LLM_MEMORY_DATA_DIR = <data-dir>` for Direct-DB offline fallback).<br>7. Click **Save** and switch to **Work Mode -> Local PC** to call all 21 MCP tools. *(Note: Doubao's local DB is encrypted; ask Doubao to call `memory_capture` in chat to save new facts.)* |
+
+---
+
+## 3.7 Optional Local Embedding Model (Tier 1B) — Download Links & One-Sentence AI Deploy
+
+> **Note**: SynapseVault's default **Tier 0** (pure SQLite + FTS5 + bilingual MaxSim + MMR, `0 MB` VRAM) already achieves `97.73%` Recall@1 / `100.0%` Recall@5 with **no model download required**. Only enable Tier 1B if you want 100% offline semantic rescue for zero-lexical-overlap cross-lingual queries.
+> Recommended model: **`Qwen3-Embedding-0.6B-Q8_0.gguf`** (~610 MiB / 639 MB, Apache-2.0, SHA-256: `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`). Standard version releases intentionally **do not** attach the binary GGUF file (to keep releases lean and within self-upgrade limits). Download from any of these mirrors:
+
+- **Mirror 1 (HuggingFace Official)**: `https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf`
+- **Mirror 2 (HF-Mirror, fast in China)**: `https://hf-mirror.com/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf`
+- **Mirror 3 (Dedicated GitHub Model Release)**: `https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b`
+- **One-Command Verified Fetch**: `python deploy/fetch_local_model.py` (automatically tries `hf -> hf-mirror -> github`, resumable, honors `HTTPS_PROXY`; override with `--source hf-mirror`).
+
+### One-Sentence AI Deploy Prompt (Paste into Any Coding Agent)
+
+```text
+Please set up Tier 1B local offline vector search for my SynapseVault installation: run `python deploy/fetch_local_model.py` (use `--source hf-mirror` if HuggingFace is slow) to download and SHA-256-verify Qwen3-Embedding-0.6B-Q8_0.gguf, install or locate llama.cpp's `llama-server` binary for my OS, configure both paths in SynapseVault Tier 1B settings, and run one `backfill` pass to verify vector coverage.
+```
+
+> Note: `Qwen3-Embedding-0.6B` is an embedding model only and cannot be used for LLM Auto-Curation (use a `>= 7B` local chat model or a low-cost cloud API such as `deepseek-chat`).
+
+---
+
+## 4. Complete 21-Tool MCP Reference
 
 | Category | Tool Name | Purpose | Min Role |
 | :--- | :--- | :--- | :--- |
@@ -186,6 +226,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_batch` | Two-phase bulk remediation (`dry_run` → `confirm_token`), list batches, or 1-click rollback | `admin` |
 | | `memory_suppress` | Soft-suspend (`suppress`) or restore (`restore`) a memory | `admin` |
 | | `memory_forget` | Permanently forget a memory and write an anti-resurrection tombstone | `admin` |
+| | `memory_reviews` | List or resolve pending memory conflict (`contradicts`) and machine-env review items | `admin` |
 | **Vector Sync** | `memory_vectors_missing` | List active memories missing vectors for a logical fingerprint | `curator` |
 | | `memory_vectors_upsert` | Batch upsert L2-normalized float32 vectors into `embedding_cache` | `curator` |
 

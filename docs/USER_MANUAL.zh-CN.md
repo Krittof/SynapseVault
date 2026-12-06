@@ -1,13 +1,15 @@
-# SynapseVault 完整操作手册（v1.3.0）
+# SynapseVault 完整操作手册（v2.2.0）
 
 [English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
 
-本手册涵盖 **SynapseVault（突触记忆库）v1.3.0** 的日常运维、管理面板 UI 位置与打开方式、全部 CLI 命令、20 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、自适应弹性注入、4 级来源权威度与冲突保护、模块化记忆包卸挂与加密备份恢复流程。
+本手册涵盖 **SynapseVault（突触记忆库）v2.2.0** 的日常运维、管理面板 UI（含可折叠侧边栏与实时计数角标）、**7 大 Agent 分步接入配置（Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / 豆包桌面端）**、Direct-DB 停机离线兜底、可选本地小模型下载源与 AI 一句话部署、全部 CLI 命令、21 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、模块化记忆包卸挂与加密备份恢复流程。
 
 ---
 
 > [!IMPORTANT]
-> **不打开记忆库无法实现自动注入**：必须保持本地 SynapseVault 守护进程处于运行状态，各 Agent 才能自动召回与注入长期记忆（未启动时 Hook 会安全静默跳过，不会带入任何记忆）。强烈建议在登录配 Token 弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存）。
+> **守护进程与 Direct-DB 离线兜底说明（`v2.2.0`）**：
+> - `v2.2.0` 起，MCP (`mcp_stdio`) 与 Hook (`hook_inject`) 在配置了 `LLM_MEMORY_DATA_DIR` / `--data-dir` 时，若本地守护进程未启动，会**自动降级直连本地 SQLite 完成召回与入箱（Direct-DB 离线兜底）**，不再完全失效。
+> - 但仍强烈建议在登录配 Token 弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存），以保持 Web 管理面板、定时 LLM 自动整理、后台向量补齐与毫秒级热召回始终就绪。
 
 ## 1. 管理面板 UI 位置与打开方式
 
@@ -28,11 +30,13 @@ SynapseVault 提供 **两套本地管理界面**，全部仅连接本机 `127.0.
   3. 浏览器打开 **`http://127.0.0.1:8775/`**（若自定义了 `--port`，替换端口号），粘贴 `lm2_...` 令牌并点 **「连接守护进程」**。
   4. 右上角支持一键切换 **中文 / English** 与随时打开 **「? 新手引导」**。
 
-#### Web 管理面板 7 大标签页速览
+#### Web 管理面板 7 大标签页与侧边栏速览
+
+- **侧边栏小优化（`v2.2.0`）**：左侧导航栏支持实时显示 **「🧠 记忆库」活跃条数** 与 **「📥 收件箱」待整理角标**（有待整理草稿时琥珀色高亮）；底部内置 **「« 收起侧栏 / » 展开」** 一键折叠为 64px 极简图标栏（状态持久化至 `localStorage`，适配小屏与分屏），并常驻版本号与 `离线兜底就绪` 状态提示。
 
 | 标签页 | 模块路径 | 核心操作 |
 | :--- | :--- | :--- |
-| **⚡ Agent 挂载** | `ui/web-console/views/agents.js` | 一键生成 Cursor / Claude / Codex / Antigravity / `dsh` / 自定义 Agent 配置；切换方式 A/B/A+B；绿色开关秒级启停某客户端；只读扫描并选择性导入历史会话 |
+| **⚡ Agent 挂载** | `ui/web-console/views/agents.js` | 一键生成/写入 Antigravity / Cursor / Claude / Codex / `dsh` / **WorkBuddy（腾讯）** / **豆包桌面端** / 自定义 Agent 配置；切换方式 A/B/A+B；绿色开关秒级启停某客户端；只读扫描并选择性导入历史会话 |
 | **🧠 记忆库** | `ui/web-console/views/memories.js` | 中英混合秒搜、按作用域/类型筛选、查看详情与修订历史、CAS 乐观锁编辑、软抑制/恢复、永久遗忘（写入防复活墓碑） |
 | **🗂 动态主题** | `ui/web-console/views/topics.js` | 按主题标签聚合浏览知识分布 |
 | **📥 收件箱与整理** | `ui/web-console/views/inbox.js` | 审核各 Agent 捕获或导入的原始草稿，手动提炼转正或跳过 |
@@ -165,7 +169,43 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 
 ---
 
-## 4. 20 个标准 MCP 工具速查
+## 3.6 各 Agent 分步配置指南（7 大客户端实测流程）
+
+> 统一前提：先在仓库目录执行 `pip install --no-deps -e .`，启动守护进程并打开 Web 控制台 `http://127.0.0.1:8775/`，在 **「⚡ Agent 挂载」** 为对应客户端签发 Token（可点击「⚡ 一键自动写入配置」自动备份并写入配置文件）。
+
+| 客户端 | 推荐接入方式 | 关键配置步骤（实测验证） |
+| :--- | :--- | :--- |
+| **Antigravity** | 一体化插件包（自动注入 + MCP） | 将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页启用即可同时生效 `PreInvocation` 每轮自动注入（带同轮去重）、21 工具 MCP 与冲突裁决规则。 |
+| **Cursor** | Hook 自动注入 + MCP | 在「⚡ Agent 挂载」选 Cursor 点击一键写入（自动合并 `~/.cursor/mcp.json` 与 `beforeSubmitPrompt` Hook），重启 Cursor 生效。 |
+| **Claude Code / Desktop** | Hook 自动注入 + MCP | 在「⚡ Agent 挂载」选 Claude 点击一键写入（合并 `UserPromptSubmit` Hook 与 MCP JSON），重启客户端生效。 |
+| **OpenAI Codex** | 标准 MCP (TOML) + 硬触发规则 | 一键写入 `~/.codex/config.toml` 的 `[mcp_servers.synapsevault]`，并将控制台生成的 `AGENTS.md` 硬触发模板（轻调 `memory_index`，约 15 tokens/条）复制到全局或项目 `AGENTS.md`。 |
+| **DeepSeek Harness (`dsh`)** | 原生宿主桥接 + MCP | 一键写入 `cordis.patch.yml`（同时支持 Web/Desktop Profile），启用原生 `/api/host-recall/query` 自动注入与标准 MCP。 |
+| **WorkBuddy（腾讯）** | 一键写入 `mcp.json` + UI 信任确认 | 1. 在「⚡ Agent 挂载」选 **WorkBuddy（腾讯）**，点「⚡ 一键自动写入配置」（自动备份并写入 `~/.workbuddy/mcp.json`）；<br>2. 打开 WorkBuddy 客户端，进入 **「专家·技能·连接器 → 连接器 → 右上角「自定义连接器」→ MCP 服务管理」**；<br>3. 找到 `llm_memory`，点击蓝色 **「信任」** 按钮（WorkBuddy 安全沙箱要求首次手动确认），绿点亮起并显示 **`21/21 个工具已启用`** 即生效。 |
+| **豆包桌面端 (Doubao)** | 自定义连接器 (`STDIO`) | 1. 在「⚡ Agent 挂载」选 **豆包桌面端**，生成专属 Token；<br>2. 打开豆包桌面端进入 **「工作 → 插件 → 右上角「+ 添加」→ 新建自定义连接器」**；<br>3. `服务器名称` 填 `synapsevault`，`传输类型` 选 **`STDIO`**；<br>4. `命令` 填本机 Python 路径（如 `python` 或 `...\python.exe`）；<br>5. `参数` 逐行点 `+ 添加` 填入两行：`-m` 与 `llm_memory.clients.mcp_stdio`；<br>6. `环境变量` 逐行点 `+ 添加` 填入：`LLM_MEMORY_TOKEN = <你的 Token>`，可选加 `LLM_MEMORY_DATA_DIR = <你的数据目录>`（启用停机离线兜底）；<br>7. 点 **「保存」**（提示「连接器已安装」），切回 **「工作 → 本地电脑」** 对话即可调用 21 个 MCP 工具。*(注：豆包本地数据库已加密，历史记忆建议在对话中直接让豆包调用 `memory_capture` 写入。)* |
+
+---
+
+## 3.7 可选本地向量模型（Tier 1B）下载源与 AI 一句话部署
+
+> **说明**：SynapseVault 默认 **Tier 0（纯 SQLite + FTS5 + 双语 MaxSim + MMR，0 显存）** 即可达到 `97.73%` Recall@1 / `100.0%` Recall@5，**无需下载任何模型**。仅当你希望在 **100% 纯离线** 环境下补齐“零词面重叠的跨语种/换词模糊提问”时，才需按需开启 Tier 1B。
+> 推荐模型为 **`Qwen3-Embedding-0.6B-Q8_0.gguf`**（约 610 MiB / 639 MB，Apache-2.0，SHA-256：`06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`）。为保持常规版本 Release 轻量并满足自升级包上限，**常规版本 Release 不附带模型二进制附件**，请通过以下任意源下载：
+
+- **下载源 1（HuggingFace 官方）**：`https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf`
+- **下载源 2（国内高速镜像 HF-Mirror）**：`https://hf-mirror.com/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf`
+- **下载源 3（GitHub 独立模型 Release 镜像）**：`https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b`
+- **命令行一键下载校验**：`python deploy/fetch_local_model.py`（默认按 `hf -> hf-mirror -> github` 顺序自动切换，支持断点续传与 `HTTPS_PROXY`，也可用 `--source hf-mirror` 指定源）。
+
+### AI 一句话部署（直接复制给你的任意编程 Agent）
+
+```text
+请帮我为本机 SynapseVault 配置 Tier 1B 本地离线向量检索：运行 python deploy/fetch_local_model.py（若网络慢优先用 --source hf-mirror）下载并校验 Qwen3-Embedding-0.6B-Q8_0.gguf，检查或安装对应系统的 llama.cpp（获取 llama-server 可执行文件路径），然后在 SynapseVault 本地设置中填入 llama-server 与模型路径并执行一次 backfill 向量补齐验证。
+```
+
+> 注意：`Qwen3-Embedding-0.6B` 仅用于向量检索，不能用于「LLM 自动整理收件箱」（自动整理请使用 ≥ 7B 本地对话模型或云端低价 API 如 `deepseek-chat`）。
+
+---
+
+## 4. 21 个标准 MCP 工具速查
 
 | 分类 | 工具名 | 用途 | 最低角色要求 |
 | :--- | :--- | :--- | :--- |
@@ -187,6 +227,7 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | | `memory_batch` | 两阶段大规模批量纠错（`dry_run` → `confirm_token`）、查批次与按 `batch_id` 一键回滚 | `admin` |
 | | `memory_suppress` | 软抑制（`suppress`）或恢复（`restore`）单条记忆 | `admin` |
 | | `memory_forget` | 永久遗忘并写入防复活墓碑（`curator` 调此工具返回 403） | `admin` |
+| | `memory_reviews` | 查看或处理待确认的记忆冲突（`contradicts`）与本机环境配置审核项 | `admin` |
 | **向量同步** | `memory_vectors_missing` | 列出某逻辑指纹下缺失向量的活跃记忆 | `curator` |
 | | `memory_vectors_upsert` | 批量写入 L2 归一化 float32 向量至 `embedding_cache` | `curator` |
 

@@ -1,8 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.1.1)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.2.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
-[![Release: v2.1.1](https://img.shields.io/badge/release-v2.1.1-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.1.1)
+[![Release: v2.2.0](https://img.shields.io/badge/release-v2.2.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
@@ -11,26 +11,34 @@
 
 **SynapseVault** (`llm-memory-local`) is a **beyond-naive-vector-DB**, local-first, **zero-dependency Python 3.11+ standard-library** structured long-term memory hub for multi-Agent AI workflows.
 
-Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, or any MCP-compatible AI assistant.
+Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, **WorkBuddy (Tencent)**, **Doubao Desktop**, or any MCP-compatible AI assistant.
 
 > **Working across multiple machines or a team?** `SynapseVault` is 100% free & MIT for single-machine local use. Need `< 15 ms` offline cross-device sync (Work Laptop ↔ Home Desktop ↔ VPS) over Tailscale/HTTPS + Team RBAC? See **[SynapseVault Pro (Self-Hosted Hub)](#free-local-track-1-vs-self-hosted-hub-pro-track-2)**.
 
 > [!IMPORTANT]
-> **The local SynapseVault daemon MUST be running for automatic memory recall & injection to work.** If the daemon is closed or not started, hooks fail closed silently (chats continue normally, but **no long-term memories will be injected**). Enable **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) directly in the Web Console login modal or **Settings -> Startup & Background Daemon**.
+> **Daemon Autostart & Direct-DB Offline Fallback (`v2.2.0`)**: Starting in `v2.2.0`, MCP (`mcp_stdio`) and Hook (`hook_inject`) automatically fall back to direct local SQLite when the daemon is stopped (if `LLM_MEMORY_DATA_DIR` / `--data-dir` or default path is present). Enabling **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) in the Web Console login modal or **Settings -> Startup & Background Daemon** is still strongly recommended for the Web Console, scheduled LLM Auto-Curator, and sub-10ms warm recall.
 
-### Supported Agents & Automatic Recall Matrix (`v2.1.1`)
+### Supported Agents & Automatic Recall Matrix (`v2.2.0`)
 
-| Agent | Automatic First-Turn & Per-Turn Injection | Active MCP Tools (21) | Read-Only History Capture |
-| :--- | :--- | :---: | :---: |
-| **Antigravity** | **Yes** — bundled plugin [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault) (`PreInvocation` hook + same-turn dedup) | Yes | Yes |
-| **Claude Code** | **Yes** — `UserPromptSubmit` hook (`hook-inject`) | Yes | Yes |
-| **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes |
-| **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes |
-| **OpenAI Codex** | **Rule-driven** *(no native per-turn prompt hook yet)* — use the hard-trigger `AGENTS.md` template in Web Console (`memory_index` ~15 tokens/item) | Yes | Yes *(Auto-Watch fallback)* |
+| Agent | Automatic First-Turn & Per-Turn Injection | Active MCP Tools (21) | Read-Only History Capture | Setup Summary (see [Manual §3.6](docs/USER_MANUAL.md#36-per-agent-configuration-guide-all-7-supported-clients)) |
+| :--- | :--- | :---: | :---: | :--- |
+| **Antigravity** | **Yes** — bundled plugin [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault) (`PreInvocation` hook + same-turn dedup) | Yes | Yes | Copy plugin to `~/.gemini/config/plugins/synapsevault` and enable |
+| **Claude Code** | **Yes** — `UserPromptSubmit` hook (`hook-inject`) | Yes | Yes | 1-click write Hook + MCP in Web Console |
+| **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes | 1-click write `~/.cursor/mcp.json` + Hook |
+| **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes | 1-click write `cordis.patch.yml` |
+| **OpenAI Codex** | **Rule-driven** *(no native per-turn prompt hook yet)* — hard-trigger `AGENTS.md` template (`memory_index` ~15 tokens/item) | Yes | Yes *(Auto-Watch fallback)* | 1-click write `~/.codex/config.toml` + copy `AGENTS.md` rule |
+| **WorkBuddy (Tencent)** | **On-demand MCP** | Yes | Planned | 1-click write `~/.workbuddy/mcp.json`, then click **Trust** in WorkBuddy Custom Connectors (`21/21` tools) |
+| **Doubao Desktop** | **On-demand MCP** | Yes | In-chat `memory_capture` | Add Custom Connector (`STDIO`) under Work Mode -> Plugins -> `+ Add` |
 
 - **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.
+- **Web Console Sidebar Polish (`v2.2.0`)**: Live count badges for Memories and Inbox (amber highlight when pending > 0), collapsible 64px icon-rail toggle (`« Collapse` / `»`, persisted in `localStorage`), and version + `Offline-Ready` footer.
 - **Auto-Update Checker (`v2.1+`)**: Opt-out anonymous GitHub Release check on startup & every 24h (`SYNAPSEVAULT_DISABLE_UPDATE_CHECK=1` to disable) with backup-first 1-click upgrade and automatic rollback on failure.
-- **Optional local vector model (Tier 1B)**: run `python deploy/fetch_local_model.py` to download and SHA-256-verify the recommended `Qwen3-Embedding-0.6B` (Q8_0 GGUF, ~610 MiB, Apache-2.0; resumable, honors `HTTPS_PROXY`). Sources, tried in order by default: HuggingFace (official) -> hf-mirror.com -> this project's [GitHub Release attachment](https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b); force one with `--source hf|hf-mirror|github`, list links with `--list-sources`. The model is intentionally **not** bundled in the repo or the release zip (GitHub's 100 MB file limit and the 80 MB self-upgrade archive limit); install llama.cpp for `llama-server`, then paste both paths into Settings -> Tier 1B. It is an embedding model only and cannot be used for LLM auto-curation (use a >= 7B chat model or a cloud API for that).
+- **Optional local vector model (Tier 1B — download links + one-sentence AI deploy; no binary attachment in standard releases)**:
+  - Recommended model: `Qwen3-Embedding-0.6B-Q8_0.gguf` (~610 MiB, Apache-2.0, SHA-256 `06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439`) for 100% offline zero-overlap cross-lingual rescue (default Tier 0 needs zero models).
+  - Direct links: [HuggingFace Official](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf) | [HF-Mirror (China)](https://hf-mirror.com/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf) | [Dedicated GitHub Model Release](https://github.com/Krittof/SynapseVault/releases/tag/models-qwen3-embedding-0.6b), or run `python deploy/fetch_local_model.py` (`--source hf|hf-mirror|github`, resumable, honors `HTTPS_PROXY`).
+  - **One-Sentence AI Deploy** (paste into any coding agent):
+    > `Please set up Tier 1B local offline vector search for my SynapseVault installation: run python deploy/fetch_local_model.py (use --source hf-mirror if slow) to download and SHA-256-verify Qwen3-Embedding-0.6B-Q8_0.gguf, install or locate llama.cpp's llama-server, configure both paths in SynapseVault Tier 1B settings, and run one backfill pass to verify.`
+  - *Note: Embedding model only — cannot be used for LLM Auto-Curation (use a `>= 7B` chat model or cloud API).*
 
 ---
 

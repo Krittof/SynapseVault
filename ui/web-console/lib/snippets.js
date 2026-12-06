@@ -224,28 +224,38 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
         },
       },
     }, null, 2);
-    return `${zh ? '// 保存到 ~/.workbuddy/mcp.json（或点上方「⚡ 一键自动写入配置」），随后打开 WorkBuddy -> 连接器管理 -> 点击「信任并启用」' : '// Save to ~/.workbuddy/mcp.json, then open WorkBuddy -> Connectors -> Trust & Enable'}\n${wbJson}`;
+    return `${zh ? '// 保存到 ~/.workbuddy/mcp.json（或点上方「⚡ 一键自动写入配置」），随后打开 WorkBuddy -> 专家·技能·连接器 -> 连接器 -> 自定义连接器 -> 对 llm_memory 点击「信任」' : '// Save to ~/.workbuddy/mcp.json, then open WorkBuddy -> Experts/Skills/Connectors -> Connectors -> Custom Connectors -> click Trust on llm_memory'}\n${wbJson}`;
   }
   if (agentId === 'doubao') {
     return zh
       ? [
-        '# 豆包桌面端（工作任务模式 -> 插件/技能 -> 管理 -> + 添加 -> 新建自定义连接器）：',
-        '名称: synapsevault',
-        '传输方式: 本地命令 / stdio',
+        '# 豆包桌面端（工作模式 -> 插件 -> 右上角「+ 添加」-> 新建自定义连接器）：',
+        '服务器名称: synapsevault',
+        '传输类型: STDIO',
         `命令 (Command): ${py}`,
-        `参数 (Args): -m llm_memory.clients.mcp_stdio --origin ${origin}`,
-        `环境变量 (Env):`,
-        `  PYTHONPATH=${repo}`,
-        `  LLM_MEMORY_TOKEN=${tok}`,
-        '# 说明：豆包桌面端本地数据库已加密，历史记录请通过对话中调用 memory_capture 写入记忆库。',
+        '参数 (每点一次「+ 添加」填一行):',
+        '  1) -m',
+        '  2) llm_memory.clients.mcp_stdio',
+        '环境变量 (每点一次「+ 添加」填一对键值):',
+        `  LLM_MEMORY_TOKEN = ${tok}`,
+        `  PYTHONPATH = ${repo}`,
+        '# 可选环境变量（如需自定义数据目录并启用停机 Direct-DB 离线兜底）:',
+        '#   LLM_MEMORY_DATA_DIR = <你的数据目录，如 D:\\LLMMemory\\data-local>',
+        '# 说明：保存后在「工作 -> 本地电脑」模式下即可调用 synapsevault 的 21 个 MCP 工具。',
       ].join('\n')
       : [
-        '# Doubao Desktop (Work Mode -> Plugins/Skills -> Manage -> + Add -> Custom Connector):',
-        'Name: synapsevault',
-        'Transport: stdio',
+        '# Doubao Desktop (Work Mode -> Plugins -> "+ Add" -> New Custom Connector):',
+        'Server Name: synapsevault',
+        'Transport: STDIO',
         `Command: ${py}`,
-        `Args: -m llm_memory.clients.mcp_stdio --origin ${origin}`,
-        `Env:\n  PYTHONPATH=${repo}\n  LLM_MEMORY_TOKEN=${tok}`,
+        'Args (click "+ Add" for each arg):',
+        '  1) -m',
+        '  2) llm_memory.clients.mcp_stdio',
+        'Env (click "+ Add" for each pair):',
+        `  LLM_MEMORY_TOKEN = ${tok}`,
+        `  PYTHONPATH = ${repo}`,
+        '# Optional (for custom data dir + Direct-DB offline fallback when daemon is stopped):',
+        '#   LLM_MEMORY_DATA_DIR = <your-data-dir>',
       ].join('\n');
   }
 

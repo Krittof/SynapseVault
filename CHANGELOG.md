@@ -2,6 +2,19 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.2.0] - 2026-12-06
+
+### Added
+- **WorkBuddy (Tencent) & Doubao Desktop Integration (7-Agent Support)**:
+  - Added `workbuddy` (`~/.workbuddy/mcp.json` backup-first 1-click write/uninstall) and `doubao` (verified `STDIO` Custom Connector template) to `llm_memory/core/agent_installer.py`, `ui/web-console/views/agents.js`, and `ui/web-console/lib/snippets.js`.
+  - Verified end-to-end live MCP throughput in both WorkBuddy (`21/21` tools enabled after Trust confirmation) and Doubao Desktop (`STDIO` connector in Work Mode -> Local PC).
+- **Direct-DB Offline Fallback for MCP & Prompt Hooks**:
+  - `llm_memory/clients/mcp_stdio.py` and `llm_memory/clients/hook_inject.py` now automatically fall back to direct local SQLite read/write when the loopback daemon (`127.0.0.1:8775`) is stopped, eliminating hard failures during daemon downtime.
+- **Web Console Sidebar Polish & Autostart Modal Refresh**:
+  - Added live count badges on **Memories** (active count) and **Inbox** (amber highlight when pending > 0), a persistent collapsible 64px icon-rail toggle (`« Collapse` / `»` in `localStorage`), and a compact version + `Offline-Ready` footer.
+- **Updated Manuals & Local Model One-Sentence AI Deploy**:
+  - Updated `docs/USER_MANUAL.md`, `docs/USER_MANUAL.zh-CN.md`, `README.md`, and `README.zh-CN.md` with verified step-by-step setup for all 7 Agents, Direct-DB offline fallback details, and `Qwen3-Embedding-0.6B-Q8_0.gguf` mirror links + one-sentence AI deploy prompt (no binary model attachment in standard releases).
+
 ## [2.1.1] - 2026-12-05
 
 ### Added
