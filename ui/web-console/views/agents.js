@@ -288,7 +288,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
                 isVerifiedLive
                   ? (zh ? `最近通信 ${latestTok.last_used_at}` : `Last seen ${latestTok.last_used_at}`)
                   : writtenNow
-                    ? (zh ? `配置已写入 ${cfgPath}，重启该软件并对话一次即自动变为「● 已生效」` : `Config written to ${cfgPath}; restart app to go Live`)
+                    ? (zh ? `配置已写入 ${cfgPath}，重启该软件后自动握手变为「● 已生效」` : `Config written to ${cfgPath}; restart app to auto-handshake Live`)
                     : (zh ? '密钥已签发，点「权限 / 配置 ▾」一键写入或粘贴配置后重启即可生效' : 'Token issued — auto-write or paste config & restart to activate')
               }`
             : (zh ? ag.descZh : ag.descEn);

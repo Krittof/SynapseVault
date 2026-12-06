@@ -86,13 +86,17 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
     ]),
   ]);
 
+  let detectedDefaultPath = (installInfo && installInfo.target_path) || '';
   const loadInstallTarget = async () => {
     try {
       const info = await state.api.request('GET', `/v1/agents/install-target?agent=${encodeURIComponent(ag.id)}`);
+      detectedDefaultPath = info.target_path || detectedDefaultPath;
       if (!autoTargetIn.value.trim()) autoTargetIn.value = info.target_path || '';
+      const extraCnt = Math.max(0, (info.all_targets || []).filter((x) => x.exists).length - (info.exists ? 1 : 0));
+      const extraHint = extraCnt > 0 ? (zh ? `（共探测到 ${extraCnt + 1} 个配置目标）` : ` (${extraCnt + 1} targets detected)`) : '';
       autoStatusEl.textContent = info.exists
-        ? (zh ? `已探测到配置文件（写入前会自动生成 .bak 备份）· ${info.restart_hint}` : `Config detected (auto .bak backup) · ${info.restart_hint}`)
-        : (zh ? `文件尚未创建，写入时将自动新建 · ${info.restart_hint}` : `Will create new config file · ${info.restart_hint}`);
+        ? (zh ? `已探测到配置文件${extraHint}（写入前会自动生成 .bak 备份）· ${info.restart_hint}` : `Config detected${extraHint} (auto .bak backup) · ${info.restart_hint}`)
+        : (zh ? `文件尚未创建，写入时将自动新建${extraHint} · ${info.restart_hint}` : `Will create new config file${extraHint} · ${info.restart_hint}`);
       autoUninstallBtn.classList.toggle('hidden', !info.already_configured);
     } catch (e) {
       autoStatusEl.textContent = friendlyError(e);
@@ -125,30 +129,43 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
     autoConfirmBtn.disabled = true;
     autoPreviewBox.innerHTML = '';
     try {
+      const typedTarget = autoTargetIn.value.trim();
+      const syncAll = !typedTarget || (detectedDefaultPath && typedTarget === detectedDefaultPath);
       const res = await state.api.request('POST', '/v1/agents/install', {
         agent: ag.id,
         mode: ui.connectMode,
         origin: window.location.origin,
         token: ui.token,
-        target_path: autoTargetIn.value.trim() || undefined,
+        target_path: syncAll ? undefined : typedTarget,
+        sync_all_targets: syncAll,
         dry_run: dryRun,
       });
+      const extraList = (res.additional_targets || []).map((x) => `${x.label}: ${x.target_path}`);
+      if (res.companion_hooks_path) extraList.push(`Hook: ${res.companion_hooks_path}`);
+      const skippedList = res.skipped_targets || [];
       if (dryRun) {
         autoPreviewBox.append(
           el('div', { className: 'muted', style: 'font-size:12px;margin-bottom:4px;', text: zh ? `将安全合并到：${res.target_path}${res.backup_path_preview ? `（自动备份至 ${res.backup_path_preview}）` : ''}` : `Will merge into: ${res.target_path}` }),
+          extraList.length ? el('div', { className: 'muted', style: 'font-size:12px;margin-bottom:4px;', text: (zh ? '同时覆盖检测到的关联目标：' : 'Also updating detected targets: ') + extraList.join(' | ') }) : null,
           el('pre', { className: 'code', style: 'max-height:170px;overflow:auto;', text: res.managed_block }),
+          res.companion_hooks_block ? el('pre', { className: 'code', style: 'max-height:140px;overflow:auto;margin-top:6px;', text: res.companion_hooks_block }) : null,
+          skippedList.length ? el('div', { className: 'err', style: 'font-size:12px;margin-top:6px;', text: (zh ? '以下关联目标已跳过（请手动合并）：' : 'Skipped targets (merge manually): ') + skippedList.map((s) => `${s.label} (${s.target_path}): ${s.error}`).join(' ; ') }) : null,
         );
         autoConfirmBtn.classList.remove('hidden');
       } else {
         autoConfirmBtn.classList.add('hidden');
         autoUninstallBtn.classList.remove('hidden');
+        const extraNote = extraList.length ? (zh ? `；并同步写入 ${extraList.length} 个关联目标` : `; synced ${extraList.length} additional target(s)`) : '';
         autoPreviewBox.appendChild(el('div', {
           className: 'ok-banner',
           text: zh
-            ? `✓ 已安全写入 ${res.target_path}${res.backup_path ? `（原文件已备份至 ${res.backup_path}）` : ''}。${res.restart_hint}`
-            : `✓ Installed to ${res.target_path}. ${res.restart_hint}`,
+            ? `✓ 已安全写入 ${res.target_path}${extraNote}${res.backup_path ? `（原文件已备份至 ${res.backup_path}）` : ''}。${res.restart_hint}`
+            : `✓ Installed to ${res.target_path}${extraNote}. ${res.restart_hint}`,
         }));
-        showToast(zh ? `${ag.label} 已写入配置！重启该软件并对话一次后自动变为「● 已生效」` : `${ag.label} config installed! Restart app to go Live.`);
+        if (skippedList.length) {
+          autoPreviewBox.appendChild(el('div', { className: 'err', style: 'font-size:12px;margin-top:6px;', text: (zh ? '部分关联目标已跳过：' : 'Some targets skipped: ') + skippedList.map((s) => `${s.label}: ${s.error}`).join(' ; ') }));
+        }
+        showToast(zh ? `${ag.label} 已写入配置！重启该软件后自动握手变为「● 已生效」` : `${ag.label} config installed! Restart app to auto-handshake Live.`);
         if (onInstallChanged) onInstallChanged(true, res.target_path);
       }
     } catch (e) {
@@ -164,11 +181,15 @@ export function buildAgentSettingsAndConfig({ ag, ui, workspaces, extraWorkspace
     if (autoBusy) return;
     autoBusy = true;
     try {
+      const typedTarget = autoTargetIn.value.trim();
+      const syncAll = !typedTarget || (detectedDefaultPath && typedTarget === detectedDefaultPath);
       const r = await state.api.request('POST', '/v1/agents/uninstall', {
-        agent: ag.id, target_path: autoTargetIn.value.trim() || undefined, dry_run: false,
+        agent: ag.id, target_path: syncAll ? undefined : typedTarget, sync_all_targets: syncAll, dry_run: false,
       });
       if (r.removed) {
-        showToast(zh ? `已从 ${r.target_path} 卸载 SynapseVault 配置（原文件已备份）` : `Removed SynapseVault config from ${r.target_path}`);
+        const extraRemoved = (r.additional_targets || []).filter((x) => x.removed).length;
+        const extraTxt = extraRemoved > 0 ? (zh ? `（含 ${extraRemoved} 个关联目标）` : ` (+${extraRemoved} additional target(s))`) : '';
+        showToast(zh ? `已从 ${r.target_path}${extraTxt} 卸载 SynapseVault 配置（原文件已备份）` : `Removed SynapseVault config from ${r.target_path}${extraTxt}`);
         autoUninstallBtn.classList.add('hidden');
         invalidateAutoPreview();
         if (onInstallChanged) onInstallChanged(false, r.target_path);

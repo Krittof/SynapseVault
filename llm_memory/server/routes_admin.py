@@ -372,6 +372,7 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
             mode=str(body.get("mode") or ""),
             target_path=body.get("target_path") or None,
             dry_run=bool(body.get("dry_run", True)),
+            sync_all_targets=bool(body.get("sync_all_targets", False)),
         )
         return 200, {"ok": True, "data": res}
 
@@ -384,6 +385,7 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
             str(body.get("agent") or ""),
             target_path=body.get("target_path") or None,
             dry_run=bool(body.get("dry_run", False)),
+            sync_all_targets=bool(body.get("sync_all_targets", False)),
         )
         return 200, {"ok": True, "data": res}
 

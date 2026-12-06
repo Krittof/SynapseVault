@@ -24,8 +24,22 @@ import tempfile
 from typing import Any
 import urllib.parse
 
-MARKER_START = "# >>> SynapseVault (auto-managed)"
-MARKER_END = "# <<< SynapseVault (auto-managed)"
+from .agent_installer_targets import (
+    MARKER_END,
+    MARKER_START,
+    build_dsh_yaml_block,
+    build_json_entry,
+    build_toml_block,
+    check_yaml_sequence_root,
+    cursor_companion_hooks_path,
+    is_cursor_hooks_configured,
+    list_agent_targets,
+    prepare_cursor_companion_hooks,
+    remove_cursor_companion_hooks,
+    sync_additional_targets,
+    uninstall_additional_targets,
+)
+
 _MANAGED_BLOCK_RE = re.compile(
     rf"(?m)^[ \t]*{re.escape(MARKER_START)}\r?\n.*?^[ \t]*{re.escape(MARKER_END)}[ \t]*\r?\n?",
     re.S,
@@ -38,7 +52,7 @@ SUPPORTED_AGENTS = ("antigravity", "cursor", "claude", "codex", "dsh", "workbudd
 _ALLOWED_BASENAMES: dict[str, frozenset[str]] = {
     "antigravity": frozenset({"mcp_config.json"}),
     "cursor": frozenset({"mcp.json"}),
-    "claude": frozenset({"claude_desktop_config.json", ".claude.json", "settings.json"}),
+    "claude": frozenset({"claude_desktop_config.json", ".claude.json"}),
     "codex": frozenset({"config.toml"}),
     "dsh": frozenset({"cordis.patch.yml", "cordis.patch.yaml"}),
     "workbuddy": frozenset({"mcp.json"}),
@@ -47,13 +61,6 @@ _ALLOWED_BASENAMES: dict[str, frozenset[str]] = {
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parent.parent.parent
-
-
-def _yaml_sq(val: str) -> str:
-    s = str(val)
-    if any(ch in s for ch in ("\r", "\n", "\x00")):
-        raise ValueError("Config value must not contain newlines or NUL bytes")
-    return "'" + s.replace("'", "''") + "'"
 
 
 def _validate_loopback_origin(origin: str, *, dsh_strict: bool = False) -> str:
@@ -142,7 +149,7 @@ def _resolve_default_target(agent_id: str) -> tuple[Path, str, str]:
         cands = []
         if os.environ.get("CLAUDE_CONFIG_DIR"):
             cands.append(Path(os.environ["CLAUDE_CONFIG_DIR"]).expanduser() / "claude_desktop_config.json")
-        cands.extend([home / ".claude.json", home / ".claude" / "settings.json"])
+        cands.append(home / ".claude.json")
         if os.environ.get("APPDATA"):
             cands.append(Path(os.environ["APPDATA"]) / "Claude" / "claude_desktop_config.json")
         pick = next((p for p in cands if _safe_is_file(p)), cands[0])
@@ -155,11 +162,11 @@ def _resolve_default_target(agent_id: str) -> tuple[Path, str, str]:
         pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "toml", "重新开启 Codex 会话后自动加载 MCP 记忆工具。"
     if ag == "dsh":
-        cands = [home / ".dsh" / "profiles" / "web" / "cordis.patch.yml"]
+        cands = []
         if os.environ.get("DSH_HOME"):
             dsh_env = Path(os.environ["DSH_HOME"]).expanduser()
             cands.extend([dsh_env / "profiles" / "web" / "cordis.patch.yml", dsh_env / "cordis.patch.yml"])
-        cands.append(home / ".dsh" / "cordis.patch.yml")
+        cands.extend([home / ".dsh" / "profiles" / "web" / "cordis.patch.yml", home / ".dsh" / "cordis.patch.yml"])
         pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "yaml", "重启 DeepSeek Harness (dsh) 后每轮自动召回与捕获立即生效。"
     if ag == "workbuddy":
@@ -210,76 +217,35 @@ def detect_agent_config_target(agent_id: str) -> dict[str, Any]:
     ag = agent_id.strip().lower()
     target, fmt, hint = _resolve_default_target(ag)
     configured = _is_already_configured(target, fmt)
+    plugin_managed = False
     if ag == "antigravity" and not configured:
         plug_mcp = Path.home() / ".gemini" / "config" / "plugins" / "synapsevault" / "mcp_config.json"
         if _is_already_configured(plug_mcp, "json"):
-            target, configured = plug_mcp, True
-    return {
+            configured, plugin_managed = True, True
+    all_targets = list_agent_targets(
+        ag, target, fmt,
+        safe_is_file=_safe_is_file,
+        is_already_configured=_is_already_configured,
+        is_link_or_junction=_is_link_or_junction,
+    )
+    hooks_configured = False
+    out: dict[str, Any] = {
         "agent": ag,
         "target_path": str(target),
         "format": fmt,
         "exists": _safe_is_file(target),
-        "already_configured": configured,
+        "all_targets": all_targets,
         "restart_hint": hint,
     }
-
-
-def _build_json_entry(origin: str, token: str) -> dict[str, Any]:
-    return {
-        "command": sys.executable,
-        "args": ["-m", "llm_memory.clients.mcp_stdio"],
-        "env": {"LLM_MEMORY_ORIGIN": origin, "LLM_MEMORY_TOKEN": token, "PYTHONPATH": str(_repo_root())},
-    }
-
-
-def _build_toml_block(origin: str, token: str) -> str:
-    return "\n".join([
-        MARKER_START,
-        "[mcp_servers.llm_memory]",
-        f"command = {json.dumps(sys.executable)}",
-        'args = ["-m", "llm_memory.clients.mcp_stdio"]',
-        f"env = {{ LLM_MEMORY_ORIGIN = {json.dumps(origin)}, LLM_MEMORY_TOKEN = {json.dumps(token)}, PYTHONPATH = {json.dumps(str(_repo_root()))} }}",
-        MARKER_END,
-    ]) + "\n"
-
-
-def _build_dsh_yaml_block(origin: str, token: str, mode: str) -> str:
-    repo_posix = str(_repo_root()).replace("\\", "/").rstrip("/")
-    py_posix = sys.executable.replace("\\", "/")
-    lines = [MARKER_START, "- insert:"]
-    if mode in ("auto", "both"):
-        # Note: adapter/host-recall.mjs strictly accepts ONLY {origin, token} (2 keys)!
-        lines.extend([
-            "    - id: dsh-memory-recall",
-            f"      name: {_yaml_sq(repo_posix + '/adapter/host-recall.mjs')}",
-            "      config:",
-            f"        origin: {_yaml_sq(origin)}",
-            f"        token: {_yaml_sq(token)}",
-            "    - id: dsh-memory-capture",
-            f"      name: {_yaml_sq(repo_posix + '/adapter/index.mjs')}",
-            "      config:",
-            f"        origin: {_yaml_sq(origin)}",
-            f"        token: {_yaml_sq(token)}",
-            "        client: 'gui'",
-        ])
-    if mode in ("mcp", "both"):
-        lines.extend([
-            "    - id: mcp-llm-memory",
-            "      name: '@deepseek-ai/dsh-mcp-client'",
-            "      config:",
-            "        serverName: llm_memory",
-            "        transport: stdio",
-            f"        command: {_yaml_sq(py_posix)}",
-            "        args:",
-            "          - '-m'",
-            "          - 'llm_memory.clients.mcp_stdio'",
-            "        env:",
-            f"          LLM_MEMORY_ORIGIN: {_yaml_sq(origin)}",
-            f"          LLM_MEMORY_TOKEN: {_yaml_sq(token)}",
-            f"          PYTHONPATH: {_yaml_sq(repo_posix)}",
-        ])
-    lines.append(MARKER_END)
-    return "\n".join(lines) + "\n"
+    if plugin_managed:
+        out["plugin_managed"] = True
+    if ag == "cursor":
+        hooks_p = cursor_companion_hooks_path(target)
+        hooks_configured = is_cursor_hooks_configured(hooks_p, is_link_or_junction=_is_link_or_junction)
+        out["companion_hooks_path"] = str(hooks_p)
+        out["companion_hooks_configured"] = hooks_configured
+    out["already_configured"] = configured or any(t["already_configured"] for t in all_targets) or hooks_configured
+    return out
 
 
 def _validate_target_path(agent_id: str, raw_path: str | None, default_path: Path, *, allow_custom_root: bool) -> Path:
@@ -346,25 +312,6 @@ def _read_config_utf8(target: Path) -> str:
         raise ValueError(f"Failed to read config file '{target}': {exc.strerror or exc}") from exc
 
 
-def _check_yaml_sequence_root(raw: str) -> str:
-    non_comment: list[str] = []
-    for line in raw.splitlines():
-        s = line.strip()
-        if not s or s.startswith("#") or s == "---":
-            continue
-        if s == "...":
-            raise ValueError("Existing YAML file contains a '...' document-end marker; please merge manually")
-        non_comment.append(line)
-    if not non_comment:
-        return raw
-    if len(non_comment) == 1 and non_comment[0].strip() == "[]":
-        return ""
-    first = non_comment[0]
-    if not (first == "-" or first.startswith("- ")):
-        raise ValueError("Existing YAML file does not have a column-0 sequence root ('- ...'); please merge manually to avoid YAML syntax errors")
-    return raw
-
-
 def install_agent_config(
     agent_id: str,
     *,
@@ -373,6 +320,7 @@ def install_agent_config(
     mode: str = "both",
     target_path: str | None = None,
     dry_run: bool = True,
+    sync_all_targets: bool = False,
     _allow_custom_root: bool = False,
 ) -> dict[str, Any]:
     """Preview (`dry_run=True`) or atomically write (`dry_run=False`) SynapseVault config into an Agent."""
@@ -405,12 +353,12 @@ def install_agent_config(
         if not isinstance(servers, dict):
             raise ValueError("Existing JSON field 'mcpServers' is not an object")
         servers.pop("llm-memory-local", None)
-        entry = _build_json_entry(eff_origin, eff_token)
+        entry = build_json_entry(eff_origin, eff_token, _repo_root())
         servers["llm_memory"] = entry
         merged = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
         managed_block = json.dumps({"mcpServers": {"llm_memory": entry}}, ensure_ascii=False, indent=2)
     elif fmt == "toml":
-        managed_block = _build_toml_block(eff_origin, eff_token)
+        managed_block = build_toml_block(eff_origin, eff_token, _repo_root())
         if _MANAGED_BLOCK_RE.search(existing_raw):
             merged = _MANAGED_BLOCK_RE.sub(lambda _: managed_block, existing_raw, count=1)
         elif _TOML_MANUAL_RE.search(existing_raw):
@@ -419,8 +367,8 @@ def install_agent_config(
             sep = "" if (not existing_raw or existing_raw.endswith("\n")) else "\n"
             merged = existing_raw + (sep + "\n" if existing_raw.strip() else "") + managed_block
     else:
-        base_yaml = _check_yaml_sequence_root(existing_raw)
-        managed_block = _build_dsh_yaml_block(eff_origin, eff_token, eff_mode)
+        base_yaml = check_yaml_sequence_root(existing_raw)
+        managed_block = build_dsh_yaml_block(eff_origin, eff_token, eff_mode, _repo_root())
         if _MANAGED_BLOCK_RE.search(base_yaml):
             merged = _MANAGED_BLOCK_RE.sub(lambda _: managed_block, base_yaml, count=1)
         elif any(k in base_yaml for k in ("dsh-memory-recall", "dsh-memory-capture", "mcp-llm-memory")):
@@ -429,8 +377,21 @@ def install_agent_config(
             sep = "" if (not base_yaml or base_yaml.endswith("\n")) else "\n"
             merged = base_yaml + (sep + "\n" if base_yaml.strip() else "") + managed_block
 
+    # Prepare & validate Cursor companion hooks.json purely in memory BEFORE writing mcp.json
+    prepared_hooks: tuple[Path, str, str] | None = None
+    if ag == "cursor" and eff_mode == "both":
+        prepared_hooks = prepare_cursor_companion_hooks(
+            target,
+            origin=eff_origin,
+            token=eff_token,
+            repo_root=_repo_root(),
+            is_link_or_junction=_is_link_or_junction,
+            safe_is_file=_safe_is_file,
+            read_utf8=_read_config_utf8,
+        )
+
     if dry_run:
-        return {
+        res: dict[str, Any] = {
             "dry_run": True,
             "agent": ag,
             "format": fmt,
@@ -442,17 +403,53 @@ def install_agent_config(
             "managed_block": managed_block,
             "restart_hint": hint,
         }
+        if prepared_hooks is not None:
+            res["companion_hooks_path"] = str(prepared_hooks[0])
+            res["companion_hooks_block"] = prepared_hooks[2]
+    else:
+        backup_path = _atomic_write_with_backup(target, merged)
+        companion_out: dict[str, Any] = {}
+        if prepared_hooks is not None:
+            hooks_path, hooks_merged, _ = prepared_hooks
+            try:
+                hooks_bak = _atomic_write_with_backup(hooks_path, hooks_merged)
+                companion_out = {"companion_hooks_path": str(hooks_path), "companion_hooks_backup_path": hooks_bak}
+            except Exception:
+                # Roll back primary mcp.json write if companion hooks.json write fails
+                try:
+                    if backup_path and Path(backup_path).is_file():
+                        shutil.copy2(backup_path, target)
+                    elif not existed and target.is_file():
+                        target.unlink()
+                except OSError:
+                    pass
+                raise
+        res = {
+            "dry_run": False,
+            "installed": True,
+            "agent": ag,
+            "format": fmt,
+            "target_path": str(target),
+            "backup_path": backup_path,
+            "restart_hint": hint,
+            **companion_out,
+        }
 
-    backup_path = _atomic_write_with_backup(target, merged)
-    return {
-        "dry_run": False,
-        "installed": True,
-        "agent": ag,
-        "format": fmt,
-        "target_path": str(target),
-        "backup_path": backup_path,
-        "restart_hint": hint,
-    }
+    if sync_all_targets and not target_path:
+        res.update(
+            sync_additional_targets(
+                ag, target, default_target, fmt,
+                safe_is_file=_safe_is_file,
+                is_already_configured=_is_already_configured,
+                is_link_or_junction=_is_link_or_junction,
+                install_single=lambda tp: install_agent_config(
+                    ag, origin=origin, token=token, mode=mode,
+                    target_path=tp, dry_run=dry_run, sync_all_targets=False,
+                    _allow_custom_root=_allow_custom_root,
+                ),
+            )
+        )
+    return res
 
 
 def uninstall_agent_config(
@@ -460,34 +457,82 @@ def uninstall_agent_config(
     *,
     target_path: str | None = None,
     dry_run: bool = False,
+    sync_all_targets: bool = False,
     _allow_custom_root: bool = False,
 ) -> dict[str, Any]:
     """Remove ONLY SynapseVault's managed entry from an Agent config file (with automatic backup)."""
     ag = str(agent_id or "").strip().lower()
     default_target, fmt, hint = _resolve_default_target(ag)
     target = _validate_target_path(ag, target_path, default_target, allow_custom_root=_allow_custom_root)
+
+    primary_removed = False
+    primary_reason = ""
+    backup_path: str | None = None
     if not _safe_is_file(target):
-        return {"removed": False, "target_path": str(target), "reason": "file_not_found"}
-
-    raw = _read_config_utf8(target)
-    if fmt == "json":
-        obj = json.loads(raw.strip() or "{}")
-        servers = obj.get("mcpServers") if isinstance(obj, dict) else None
-        if not isinstance(servers, dict) or ("llm_memory" not in servers and "llm-memory-local" not in servers):
-            return {"removed": False, "target_path": str(target), "reason": "entry_not_found"}
-        servers.pop("llm_memory", None)
-        servers.pop("llm-memory-local", None)
-        updated = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+        primary_reason = "file_not_found"
     else:
-        if not _MANAGED_BLOCK_RE.search(raw):
-            return {"removed": False, "target_path": str(target), "reason": "managed_block_not_found"}
-        cleaned = _MANAGED_BLOCK_RE.sub("", raw).rstrip()
-        updated = (cleaned + "\n") if cleaned else ("[]\n" if fmt == "yaml" else "")
+        raw = _read_config_utf8(target)
+        if fmt == "json":
+            obj = json.loads(raw.strip() or "{}")
+            servers = obj.get("mcpServers") if isinstance(obj, dict) else None
+            if not isinstance(servers, dict) or ("llm_memory" not in servers and "llm-memory-local" not in servers):
+                primary_reason = "entry_not_found"
+            else:
+                servers.pop("llm_memory", None)
+                servers.pop("llm-memory-local", None)
+                updated = json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+                primary_removed = True
+        else:
+            if not _MANAGED_BLOCK_RE.search(raw):
+                primary_reason = "managed_block_not_found"
+            else:
+                cleaned = _MANAGED_BLOCK_RE.sub("", raw).rstrip()
+                updated = (cleaned + "\n") if cleaned else ("[]\n" if fmt == "yaml" else "")
+                primary_removed = True
+        if primary_removed and not dry_run:
+            backup_path = _atomic_write_with_backup(target, updated)
 
-    if dry_run:
-        return {"dry_run": True, "removed": True, "target_path": str(target), "restart_hint": hint}
-    backup_path = _atomic_write_with_backup(target, updated)
-    return {"dry_run": False, "removed": True, "target_path": str(target), "backup_path": backup_path, "restart_hint": hint}
+    hook_un = (
+        remove_cursor_companion_hooks(
+            target,
+            dry_run=dry_run,
+            is_link_or_junction=_is_link_or_junction,
+            safe_is_file=_safe_is_file,
+            read_utf8=_read_config_utf8,
+            atomic_write=_atomic_write_with_backup,
+        )
+        if ag == "cursor"
+        else {}
+    )
+    removed_any = primary_removed or bool(hook_un.get("companion_hooks_removed"))
+    res: dict[str, Any] = {
+        "dry_run": dry_run,
+        "removed": removed_any,
+        "target_path": str(target),
+        "restart_hint": hint,
+        **hook_un,
+    }
+    if backup_path:
+        res["backup_path"] = backup_path
+    if not removed_any and primary_reason:
+        res["reason"] = primary_reason
+
+    if sync_all_targets and not target_path:
+        extra = uninstall_additional_targets(
+            ag, target, default_target, fmt,
+            safe_is_file=_safe_is_file,
+            is_already_configured=_is_already_configured,
+            is_link_or_junction=_is_link_or_junction,
+            uninstall_single=lambda tp: uninstall_agent_config(
+                ag, target_path=tp, dry_run=dry_run, sync_all_targets=False,
+                _allow_custom_root=_allow_custom_root,
+            ),
+        )
+        res.update(extra)
+        if any(it.get("removed") for it in extra.get("additional_targets") or []):
+            res["removed"] = True
+            res.pop("reason", None)
+    return res
 
 
 __all__ = [

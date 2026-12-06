@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 from typing import Any
 import urllib.parse
 
@@ -28,6 +29,12 @@ class DaemonMCPBackend:
 
     def __init__(self, origin: str, token: str, *, timeout_s: float = 20.0, data_dir: str | None = None) -> None:
         self.client = MemoryHttpClient(origin, token, timeout_s=timeout_s)
+        self._origin = origin
+        self._token = token
+        self._handshake_lock = threading.Lock()
+        self._handshake_sent = False
+        self._closed = False
+        self._handshake_probe: MemoryHttpClient | None = None
         self.data_dir = data_dir
         self._direct_store: Any = None
         self._direct_retriever: Any = None
@@ -35,7 +42,51 @@ class DaemonMCPBackend:
         self._direct_inbox: Any = None
         self._direct_prog: Any = None
 
+    def notify_initialized(self) -> None:
+        """Fire-and-forget authenticated /v1/status handshake on MCP initialize so the daemon marks this token Live."""
+        if not self._token:
+            return
+        with self._handshake_lock:
+            if self._closed or self._handshake_sent:
+                return
+            self._handshake_sent = True
+
+        def _probe() -> None:
+            probe: MemoryHttpClient | None = None
+            try:
+                probe = MemoryHttpClient(self._origin, self._token, timeout_s=1.0)
+                with self._handshake_lock:
+                    if self._closed:
+                        return
+                    self._handshake_probe = probe
+                probe.request("GET", "/v1/status")
+            except Exception:
+                with self._handshake_lock:
+                    if not self._closed:
+                        self._handshake_sent = False
+            finally:
+                with self._handshake_lock:
+                    if self._handshake_probe is probe:
+                        self._handshake_probe = None
+                if probe is not None:
+                    try:
+                        probe.close()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_probe, name="mcp-init-handshake", daemon=True).start()
+
     def close(self) -> None:
+        probe: MemoryHttpClient | None = None
+        with self._handshake_lock:
+            self._closed = True
+            probe = self._handshake_probe
+            self._handshake_probe = None
+        if probe is not None:
+            try:
+                probe.close()
+            except Exception:
+                pass
         self.client.close()
         if self._direct_retriever is not None:
             try:
@@ -217,6 +268,7 @@ class MCPStdioHandler:
         ident, method, params = request["id"], request["method"], request.get("params") or {}
 
         if method == "initialize":
+            self.backend.notify_initialized()
             return {
                 "jsonrpc": "2.0", "id": ident,
                 "result": {
