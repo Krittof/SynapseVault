@@ -29,6 +29,16 @@ export function getAgentModes(agentId, lang = 'zh') {
       mcp: zh ? '方式 B：标准 MCP 工具（config.toml）' : 'Mode B: Standard MCP Tools (config.toml)',
       both: zh ? '方式 A + B 同时启用（标准 MCP + 自动召回规则）' : 'Mode A + B: MCP + Auto-Recall Rules',
     },
+    workbuddy: {
+      auto: zh ? '方式 A：规则引导主动召回' : 'Mode A: Rule-Guided Recall',
+      mcp: zh ? '方式 B：标准 MCP（~/.workbuddy/mcp.json，推荐）' : 'Mode B: Standard MCP (~/.workbuddy/mcp.json)',
+      both: zh ? '方式 A + B：MCP + 规则约定' : 'Mode A + B: MCP + Rules',
+    },
+    doubao: {
+      auto: zh ? '方式 A：工作任务提示词规则' : 'Mode A: Prompt Rules',
+      mcp: zh ? '方式 B：自定义连接器（stdio 命令，推荐）' : 'Mode B: Custom Connector (stdio)',
+      both: zh ? '方式 A + B：自定义连接器 + 规则约定' : 'Mode A + B: Custom Connector + Rules',
+    },
   }[agentId] || {
     auto: zh ? '方式 A：Hook / 命令行自动注入（支持 Prompt Hook 的客户端）' : 'Mode A: Prompt Hook / CLI Auto-Inject',
     mcp: zh ? '方式 B：标准 MCP 工具（JSON，按需查询 / 写入 / 整理）' : 'Mode B: Standard MCP Tools (JSON)',
@@ -201,6 +211,42 @@ export function buildAgentConnectionSnippet(agentId, mode, origin, runtime, toke
       return `${cliLine}\n${zh ? '# 提示：Codex CLI 暂无官方 per-turn Hook，建议选「方式 A + B」用 MCP + AGENTS.md 获得最佳自动召回体验。' : '# Tip: Codex CLI has no native prompt hook yet; Mode A+B (MCP + AGENTS.md) is recommended.'}`;
     }
     return toml;
+  }
+
+  // 4.5) WorkBuddy (~/.workbuddy/mcp.json) & Doubao Desktop (Custom Connector stdio fields)
+  if (agentId === 'workbuddy') {
+    const wbJson = JSON.stringify({
+      mcpServers: {
+        llm_memory: {
+          command: py,
+          args: ['-m', 'llm_memory.clients.mcp_stdio', '--origin', origin],
+          env: { PYTHONPATH: repo, LLM_MEMORY_TOKEN: tok },
+        },
+      },
+    }, null, 2);
+    return `${zh ? '// 保存到 ~/.workbuddy/mcp.json（或点上方「⚡ 一键自动写入配置」），随后打开 WorkBuddy -> 连接器管理 -> 点击「信任并启用」' : '// Save to ~/.workbuddy/mcp.json, then open WorkBuddy -> Connectors -> Trust & Enable'}\n${wbJson}`;
+  }
+  if (agentId === 'doubao') {
+    return zh
+      ? [
+        '# 豆包桌面端（工作任务模式 -> 插件/技能 -> 管理 -> + 添加 -> 新建自定义连接器）：',
+        '名称: synapsevault',
+        '传输方式: 本地命令 / stdio',
+        `命令 (Command): ${py}`,
+        `参数 (Args): -m llm_memory.clients.mcp_stdio --origin ${origin}`,
+        `环境变量 (Env):`,
+        `  PYTHONPATH=${repo}`,
+        `  LLM_MEMORY_TOKEN=${tok}`,
+        '# 说明：豆包桌面端本地数据库已加密，历史记录请通过对话中调用 memory_capture 写入记忆库。',
+      ].join('\n')
+      : [
+        '# Doubao Desktop (Work Mode -> Plugins/Skills -> Manage -> + Add -> Custom Connector):',
+        'Name: synapsevault',
+        'Transport: stdio',
+        `Command: ${py}`,
+        `Args: -m llm_memory.clients.mcp_stdio --origin ${origin}`,
+        `Env:\n  PYTHONPATH=${repo}\n  LLM_MEMORY_TOKEN=${tok}`,
+      ].join('\n');
   }
 
   // 5) Antigravity & Any Custom Agent (JSON MCP + Generic Prompt Hook CLI)

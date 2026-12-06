@@ -10,9 +10,40 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from ..core.platform_paths import default_token_path, load_protected_text, resolve_data_dir
+from ..core.platform_paths import default_db_path, default_token_path, load_protected_text, resolve_data_dir
 from ..core.store import slugify_workspace
 from .http_client import MemoryHttpClient
+
+
+def _direct_db_recall_packet(data_dir: str | None, req_body: dict[str, Any]) -> dict[str, Any] | None:
+    """Offline fallback: query local SQLite directly (Tier 0, 0 resident daemon) when HTTP daemon is stopped."""
+    db_path = default_db_path(resolve_data_dir(data_dir))
+    if not db_path.is_file():
+        return None
+    from ..core.db import DatabaseManager
+    from ..core.relations import RelationsService
+    from ..core.retrieval import AdaptiveRetriever
+    from ..core.store import MemoryStore
+
+    store = MemoryStore(DatabaseManager(db_path))
+    if store.is_paused():
+        return {"items": []}
+    ret = AdaptiveRetriever(store, relations=RelationsService(store))
+    try:
+        return ret.build_recall_packet(
+            str(req_body.get("query") or ""),
+            scope=str(req_body.get("scope") or "personal"),
+            include_personal=bool(req_body.get("include_personal", True)),
+            include_pinned=bool(req_body.get("include_pinned", True)),
+            limit=req_body.get("limit"),
+            max_guaranteed=req_body.get("max_guaranteed"),
+            max_chars=req_body.get("max_chars"),
+            mmr=req_body.get("mmr"),
+            mmr_lambda=req_body.get("mmr_lambda"),
+            trace_channel="hook_inject_offline",
+        )
+    finally:
+        ret.close()
 
 _DEDUP_MAX_ENTRIES = 64
 
@@ -112,11 +143,8 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         if not tok:
             tok_path = Path(args.token_file).expanduser() if args.token_file else default_token_path(resolve_data_dir(data_dir))
             tok = (load_protected_text(tok_path) or "").strip()
-        if not tok:
-            return _empty()
 
         scope = slugify_workspace(cwd) if cwd else "personal"
-        cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
         req_body: dict[str, Any] = {
             "query": query,
             "scope": scope,
@@ -134,7 +162,18 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             req_body["mmr_lambda"] = max(0.05, min(float(args.mmr_lambda), 1.0))
         if bool(getattr(args, "no_mmr", False)):
             req_body["mmr"] = False
-        res = cli.request("POST", "/v1/recall-packet", req_body)
+
+        res: dict[str, Any] | None = None
+        if tok:
+            try:
+                cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
+                res = cli.request("POST", "/v1/recall-packet", req_body)
+            except Exception:
+                res = None
+        if res is None:
+            res = _direct_db_recall_packet(data_dir, req_body)
+        if not res:
+            return _empty()
         hits = res.get("items") or []
         if not hits:
             if args.format == "antigravity-json":

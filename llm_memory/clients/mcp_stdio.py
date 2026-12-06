@@ -15,7 +15,7 @@ from typing import Any
 import urllib.parse
 
 from .. import __version__
-from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT, load_protected_text
+from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT, default_db_path, default_token_path, load_protected_text, resolve_data_dir
 from .http_client import MemoryHttpClient
 
 MAX_LINE = 4 * 1024 * 1024
@@ -23,15 +23,105 @@ MAX_LINE = 4 * 1024 * 1024
 from .mcp_tools import TOOLS
 
 class DaemonMCPBackend:
-    """Translates the 21 MCP tool calls into REST calls via `MemoryHttpClient`."""
+    """Translates the 21 MCP tool calls into REST calls via `MemoryHttpClient`,
+    falling back directly to local SQLite (Tier 0) for core read/capture tools when the daemon is stopped."""
 
-    def __init__(self, origin: str, token: str, *, timeout_s: float = 20.0) -> None:
+    def __init__(self, origin: str, token: str, *, timeout_s: float = 20.0, data_dir: str | None = None) -> None:
         self.client = MemoryHttpClient(origin, token, timeout_s=timeout_s)
+        self.data_dir = data_dir
+        self._direct_store: Any = None
+        self._direct_retriever: Any = None
+        self._direct_relations: Any = None
+        self._direct_inbox: Any = None
+        self._direct_prog: Any = None
 
     def close(self) -> None:
         self.client.close()
+        if self._direct_retriever is not None:
+            try:
+                self._direct_retriever.close()
+            except Exception:
+                pass
+
+    def _ensure_direct(self) -> bool:
+        if self._direct_store is not None:
+            return True
+        db_path = default_db_path(resolve_data_dir(self.data_dir))
+        if not db_path.is_file():
+            return False
+        from ..core.db import DatabaseManager
+        from ..core.inbox import InboxService
+        from ..core.progressive import ProgressiveDisclosureService
+        from ..core.relations import RelationsService
+        from ..core.retrieval import AdaptiveRetriever
+        from ..core.store import MemoryStore
+
+        store = MemoryStore(DatabaseManager(db_path))
+        rels = RelationsService(store)
+        ret = AdaptiveRetriever(store, relations=rels)
+        self._direct_store = store
+        self._direct_relations = rels
+        self._direct_retriever = ret
+        self._direct_inbox = InboxService(store, rels)
+        self._direct_prog = ProgressiveDisclosureService(store, ret, rels)
+        return True
+
+    def _call_direct(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if not self._ensure_direct():
+            raise ConnectionError("SynapseVault daemon is unreachable and no local SQLite vault was found")
+        st = self._direct_store
+        if name == "memory_status":
+            out = st.meta()
+            out.update({"version": __version__, "offline_direct_db": True})
+            return out
+        if name == "memory_search":
+            res = self._direct_retriever.search(
+                str(args.get("query") or ""),
+                scope=args.get("scope", "personal"),
+                limit=int(args.get("limit", 5)),
+                include_personal=bool(args.get("include_personal", True)),
+            )
+            res["offline_direct_db"] = True
+            return res
+        if name == "memory_index":
+            res = self._direct_prog.index(
+                str(args.get("query") or ""),
+                scope=args.get("scope", "personal"),
+                limit=int(args.get("limit", 12)),
+                include_personal=bool(args.get("include_personal", True)),
+            )
+            res["offline_direct_db"] = True
+            return res
+        if name == "memory_timeline":
+            return self._direct_prog.timeline(int(args["memory_id"]), window=int(args.get("window", 3)))
+        if name == "memory_get":
+            return self._direct_prog.details(list(args.get("ids") or []))
+        if name == "memory_capture":
+            return self._direct_inbox.enqueue(
+                str(args.get("content") or ""),
+                scope=str(args.get("scope") or "personal"),
+                source_client=str(args.get("source_client") or "mcp-offline"),
+                machine=str(args.get("machine") or "local"),
+            )
+        if name == "memory_module" and str(args.get("action") or "list").strip().lower() == "list":
+            from ..core.modules import list_modules
+
+            return list_modules(st)
+        raise ConnectionError(f"Daemon offline; tool '{name}' requires the local daemon to be running")
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._call_http(name, args)
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
+                k in msg for k in ("connection refused", "10061", "timed out", "urlopen error", "failed to establish")
+            )
+            if is_conn and name in ("memory_search", "memory_status", "memory_capture", "memory_index", "memory_timeline", "memory_get", "memory_module"):
+                return self._call_direct(name, args)
+            raise
+
+    def _call_http(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         c = self.client
         if name == "memory_search":
             return c.request("POST", "/v1/search", args)
@@ -187,19 +277,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--origin", default=None, help=f"Loopback daemon origin (default http://{DEFAULT_HOST}:{DEFAULT_PORT})")
     parser.add_argument("--hub", default=None, help="Optional HTTPS remote Hub base URL (forward-compatible slot)")
     parser.add_argument("--token-file", default=None, help="Path to Scoped Token file (supports .dpapi on Windows)")
+    parser.add_argument("--data-dir", default=None, help="Local data directory for Direct-DB offline fallback")
     args = parser.parse_args(argv)
 
     origin = args.hub or args.origin or os.environ.get("LLM_MEMORY_ORIGIN") or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+    data_dir = args.data_dir or os.environ.get("LLM_MEMORY_DATA_DIR") or None
     token = os.environ.get("LLM_MEMORY_TOKEN", "").strip()
     if not token:
         tf = args.token_file or os.environ.get("LLM_MEMORY_TOKEN_FILE")
         if tf:
             token = load_protected_text(Path(tf)) or ""
-    if not token:
+        else:
+            token = (load_protected_text(default_token_path(resolve_data_dir(data_dir))) or "").strip()
+    if not token and not default_db_path(resolve_data_dir(data_dir)).is_file():
         sys.stderr.write("Missing LLM_MEMORY_TOKEN or --token-file\n")
         return 1
 
-    backend = DaemonMCPBackend(origin, token)
+    backend = DaemonMCPBackend(origin, token, data_dir=data_dir)
     try:
         serve_stdio(MCPStdioHandler(backend))
     finally:

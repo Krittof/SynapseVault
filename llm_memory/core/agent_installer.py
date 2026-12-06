@@ -34,13 +34,14 @@ _TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{16,256}$")
 _DSH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _TOML_MANUAL_RE = re.compile(r'(?m)^\s*(?:\[mcp_servers\.(?:"llm_memory"|llm_memory|llm_memory_local)\]|mcp_servers\.(?:"llm_memory"|llm_memory)\b)')
 
-SUPPORTED_AGENTS = ("antigravity", "cursor", "claude", "codex", "dsh")
+SUPPORTED_AGENTS = ("antigravity", "cursor", "claude", "codex", "dsh", "workbuddy")
 _ALLOWED_BASENAMES: dict[str, frozenset[str]] = {
     "antigravity": frozenset({"mcp_config.json"}),
     "cursor": frozenset({"mcp.json"}),
     "claude": frozenset({"claude_desktop_config.json", ".claude.json", "settings.json"}),
     "codex": frozenset({"config.toml"}),
     "dsh": frozenset({"cordis.patch.yml", "cordis.patch.yaml"}),
+    "workbuddy": frozenset({"mcp.json"}),
 }
 
 
@@ -101,6 +102,7 @@ def _allowed_roots_for_agent(agent_id: str) -> tuple[list[Path], set[Path]]:
         "claude": claude_dirs,
         "codex": [home / ".codex"],
         "dsh": [home / ".dsh"],
+        "workbuddy": [home / ".workbuddy"],
     }
     exact_files: set[Path] = {home / ".claude.json"} if agent_id == "claude" else set()
     roots: list[Path] = list(dir_map.get(agent_id, []))
@@ -110,6 +112,7 @@ def _allowed_roots_for_agent(agent_id: str) -> tuple[list[Path], set[Path]]:
         "claude": ("CLAUDE_CONFIG_DIR",),
         "codex": ("CODEX_HOME",),
         "dsh": ("DSH_HOME",),
+        "workbuddy": ("WORKBUDDY_HOME",),
     }
     for env_key in env_map.get(agent_id, ()):
         v = os.environ.get(env_key)
@@ -159,6 +162,13 @@ def _resolve_default_target(agent_id: str) -> tuple[Path, str, str]:
         cands.append(home / ".dsh" / "cordis.patch.yml")
         pick = next((p for p in cands if _safe_is_file(p)), cands[0])
         return pick, "yaml", "重启 DeepSeek Harness (dsh) 后每轮自动召回与捕获立即生效。"
+    if ag == "workbuddy":
+        cands = []
+        if os.environ.get("WORKBUDDY_HOME"):
+            cands.append(Path(os.environ["WORKBUDDY_HOME"]).expanduser() / "mcp.json")
+        cands.append(home / ".workbuddy" / "mcp.json")
+        pick = next((p for p in cands if _safe_is_file(p)), cands[0])
+        return pick, "json", "写入后请打开 WorkBuddy -> 连接器管理 -> 找到 llm_memory 点击「信任并启用」即可生效。"
     raise ValueError(f"Unsupported agent '{agent_id}'. Supported: {', '.join(SUPPORTED_AGENTS)}")
 
 
@@ -186,7 +196,7 @@ def _is_already_configured(path: Path, fmt: str) -> bool:
         try:
             obj = json.loads(raw.strip() or "{}")
             servers = obj.get("mcpServers") if isinstance(obj, dict) else None
-            return isinstance(servers, dict) and ("llm_memory" in servers or "llm-memory-local" in servers)
+            return isinstance(servers, dict) and ("llm_memory" in servers or "llm-memory-local" in servers or "synapsevault" in servers)
         except json.JSONDecodeError:
             return False
     return (
@@ -198,13 +208,19 @@ def _is_already_configured(path: Path, fmt: str) -> bool:
 
 def detect_agent_config_target(agent_id: str) -> dict[str, Any]:
     """Detect canonical local config path & current wiring state for one supported Agent."""
-    target, fmt, hint = _resolve_default_target(agent_id)
+    ag = agent_id.strip().lower()
+    target, fmt, hint = _resolve_default_target(ag)
+    configured = _is_already_configured(target, fmt)
+    if ag == "antigravity" and not configured:
+        plug_mcp = Path.home() / ".gemini" / "config" / "plugins" / "synapsevault" / "mcp_config.json"
+        if _is_already_configured(plug_mcp, "json"):
+            target, configured = plug_mcp, True
     return {
-        "agent": agent_id.strip().lower(),
+        "agent": ag,
         "target_path": str(target),
         "format": fmt,
         "exists": _safe_is_file(target),
-        "already_configured": _is_already_configured(target, fmt),
+        "already_configured": configured,
         "restart_hint": hint,
     }
 

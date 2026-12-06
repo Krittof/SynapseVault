@@ -129,7 +129,7 @@ class TestAntigravityPlugin(unittest.TestCase):
                 self.assertEqual(len(steps2), 1)
                 self.assertIn("6379", steps2[0]["systemMessage"]["systemMessage"])
 
-                # 4. Daemon offline -> fail-closed {} with exit 0
+                # 4. Daemon offline & no default memory_v2.sqlite3 -> fail-closed {} with exit 0
                 r_off = run_hook(
                     dict(p2, lastUserInput="Offline check query for migrations"),
                     target_origin="http://127.0.0.1:1",
@@ -139,6 +139,79 @@ class TestAntigravityPlugin(unittest.TestCase):
                 srv.shutdown()
                 srv.shutdown_clean()
                 srv.server_close()
+
+    def test_direct_db_offline_fallback_and_workbuddy_installer(self) -> None:
+        from llm_memory.clients.mcp_stdio import DaemonMCPBackend
+        from llm_memory.core.agent_installer import detect_agent_config_target, install_agent_config
+        from llm_memory.core.platform_paths import default_db_path
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            # 1. Seed standard memory_v2.sqlite3 with NO daemon running
+            db_path = default_db_path(base)
+            store = MemoryStore(DatabaseManager(db_path))
+            store.add_memory(
+                "Offline direct SQLite recall works without a running daemon.",
+                scope="personal",
+                search_terms=["offline", "sqlite", "direct"],
+            )
+
+            # 2. hook-inject against unreachable port -> falls back directly to SQLite
+            env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "PLUGIN_DATA": str(base / "pd")}
+            proc = subprocess.run(
+                [
+                    sys.executable, "-m", "llm_memory.clients.cli",
+                    "--data-dir", str(base),
+                    "hook-inject", "--origin", "http://127.0.0.1:1",
+                    "--format", "antigravity-json",
+                ],
+                input=json.dumps({
+                    "conversationId": "conv-offline-1",
+                    "lastUserInput": "Does offline sqlite direct recall work?",
+                    "workspacePaths": [str(base)],
+                }),
+                text=True, capture_output=True, encoding="utf-8", env=env, timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout.strip())
+            self.assertEqual(len(out.get("injectSteps") or []), 1)
+            self.assertIn("Offline direct SQLite recall", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 3. MCP backend against unreachable port -> direct SQLite search/status/capture
+            backend = DaemonMCPBackend("http://127.0.0.1:1", "lm2_dummy", timeout_s=0.3, data_dir=str(base))
+            try:
+                st = backend.call("memory_status", {})
+                self.assertTrue(st.get("offline_direct_db"))
+                sr = backend.call("memory_search", {"query": "offline sqlite", "scope": "personal"})
+                self.assertTrue(sr.get("offline_direct_db"))
+                self.assertGreaterEqual(len(sr.get("results", [])), 1)
+                cap = backend.call("memory_capture", {"content": "Captured offline note", "scope": "personal"})
+                self.assertEqual(cap.get("status"), "pending")
+                self.assertIn("id", cap)
+            finally:
+                backend.close()
+
+            # 4. WorkBuddy backup-first installer in isolated WORKBUDDY_HOME
+            wb_home = base / "wb_home"
+            wb_home.mkdir()
+            old_wb = os.environ.get("WORKBUDDY_HOME")
+            os.environ["WORKBUDDY_HOME"] = str(wb_home)
+            try:
+                res = install_agent_config(
+                    "workbuddy",
+                    origin="http://127.0.0.1:8775",
+                    token="lm2_test_token_1234567890",
+                    dry_run=False,
+                )
+                self.assertFalse(res.get("dry_run"))
+                self.assertTrue((wb_home / "mcp.json").is_file())
+                det = detect_agent_config_target("workbuddy")
+                self.assertTrue(det["already_configured"])
+            finally:
+                if old_wb is None:
+                    os.environ.pop("WORKBUDDY_HOME", None)
+                else:
+                    os.environ["WORKBUDDY_HOME"] = old_wb
 
 
 if __name__ == "__main__":

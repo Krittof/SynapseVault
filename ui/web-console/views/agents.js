@@ -12,6 +12,8 @@ const PRESET_AGENTS = [
   { id: 'dsh', label: 'DeepSeek Harness (dsh)', clients: ['dsh-cli', 'dsh-gui'], defaultRole: 'contributor', allowDshHost: true, format: 'dsh', defaultMode: 'auto', descZh: '支持方式 A 宿主全自动注入 · 方式 B 标准 MCP', descEn: 'Mode A Native Host Auto-Inject · Mode B MCP' },
   { id: 'claude', label: 'Claude Code / Desktop', clients: ['claude'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'both', descZh: '支持方式 A Hook 全自动注入 · 方式 B 标准 MCP', descEn: 'Mode A Hook Auto-Inject · Mode B MCP' },
   { id: 'cursor', label: 'Cursor', clients: ['cursor'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'both', descZh: '支持方式 A Hook 全自动注入 · 方式 B 标准 MCP', descEn: 'Mode A Hook Auto-Inject · Mode B MCP' },
+  { id: 'workbuddy', label: 'WorkBuddy（腾讯）', clients: ['workbuddy'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'mcp', descZh: '支持一键写入 ~/.workbuddy/mcp.json（写完后在连接器点「信任并启用」）', descEn: '1-click write ~/.workbuddy/mcp.json (then click Trust & Enable in WorkBuddy)' },
+  { id: 'doubao', label: '豆包桌面端 (Doubao)', clients: ['doubao'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'mcp', descZh: '支持工作任务模式「插件/技能 -> 新建自定义连接器 (stdio)」接入 MCP', descEn: 'Work mode Plugins -> New Custom Connector (stdio) MCP integration' },
 ];
 
 function roleShort(role, zh) {
