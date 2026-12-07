@@ -112,7 +112,7 @@ def _normalize_series(values: list[float]) -> list[float]:
 
 
 def _normalize_robust_series(values: list[float]) -> list[float]:
-    """Outlier-resistant P5-P95 + rank-blended normalization so 1 outlier cannot squash 200 nodes into a corner."""
+    """Outlier-resistant P5-P95 + tie-safe mid-rank blended normalization."""
     n = len(values)
     if n < 8:
         return _normalize_series(values)
@@ -123,9 +123,18 @@ def _normalize_robust_series(values: list[float]) -> list[float]:
     span = p95 - p5
     if span <= 1e-12:
         return _normalize_series(values)
+    # Assign mid-rank to ties so identical coordinates never form a diagonal bar
     ranks = [0.0] * n
-    for pos, idx in enumerate(order):
-        ranks[idx] = pos / max(1, n - 1)
+    pos = 0
+    while pos < n:
+        end = pos + 1
+        v0 = values[order[pos]]
+        while end < n and abs(values[order[end]] - v0) <= 1e-12:
+            end += 1
+        mid_r = ((pos + end - 1) / 2.0) / max(1, n - 1)
+        for k in range(pos, end):
+            ranks[order[k]] = mid_r
+        pos = end
     out = [0.0] * n
     for i, v in enumerate(values):
         lin = (v - p5) / span
@@ -135,7 +144,7 @@ def _normalize_robust_series(values: list[float]) -> list[float]:
             lin = min(1.0, 1.0 - 0.04 * math.exp(-(lin - 1.0)))
         else:
             lin = 0.04 + 0.92 * lin
-        out[i] = round(0.65 * lin + 0.35 * ranks[i], 5)
+        out[i] = round(0.70 * lin + 0.30 * ranks[i], 5)
     return out
 
 
@@ -170,7 +179,33 @@ def project_graph_3d(
     use_embed = len(vec_map) >= max(2, len(nodes) // 2) and len(vec_map) > 0
     if use_embed:
         dim = len(next(iter(vec_map.values())))
-        feat_vecs = [list(vec_map[n["id"]]) if n["id"] in vec_map else [0.0] * dim for n in nodes]
+        # Build neighbor map and mean embedding so unembedded nodes never collapse to [0.0]*dim
+        adj: dict[int, list[int]] = {}
+        for e in relations:
+            adj.setdefault(e["source_id"], []).append(e["target_id"])
+            adj.setdefault(e["target_id"], []).append(e["source_id"])
+        mean_vec = [0.0] * dim
+        for v in vec_map.values():
+            for d_i, val in enumerate(v):
+                mean_vec[d_i] += val
+        inv_m = 1.0 / max(1, len(vec_map))
+        mean_vec = [x * inv_m for x in mean_vec]
+        feat_vecs = []
+        for n in nodes:
+            nid = n["id"]
+            if nid in vec_map:
+                feat_vecs.append(list(vec_map[nid]))
+            else:
+                nb_vecs = [vec_map[nb] for nb in adj.get(nid, ()) if nb in vec_map]
+                if nb_vecs:
+                    inv_nb = 1.0 / len(nb_vecs)
+                    base_v = [sum(v[d_i] for v in nb_vecs) * inv_nb for d_i in range(dim)]
+                else:
+                    base_v = list(mean_vec)
+                # Tiny deterministic per-node spread so unembedded nodes don't stack on 1 pixel
+                for d_i in range(min(dim, 12)):
+                    base_v[d_i] += 0.03 * math.sin(nid * 1.6180339 + d_i * 2.399963)
+                feat_vecs.append(base_v)
         proj_source = "embedding_pca"
     else:
         tok_lists = [tokenize(normalize_text(n["content"] + " " + " ".join(n["search_terms"]))) for n in nodes]
