@@ -2,6 +2,27 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.4.0] - 2026-12-07
+
+### Added
+- **Full Desktop App Experience (`core/shortcut.py`, `clients/desktop_app.py`, `clients/tray_win.py`, `ui/web-console/assets/synapsevault.{ico,png}`)**:
+  - Custom multi-resolution SynapseVault app icon (`.ico` 256/64/48/32/16 + transparent `.png` + Web Console favicon).
+  - Pure-stdlib Windows system tray guard (`ctypes` Win32 `Shell_NotifyIconW`, zero third-party deps, single-instance mutex, `TaskbarCreated` recovery): left-click opens/focuses the console; right-click menu supports live status, Pause/Resume Injection, Start/Restart Daemon, and **Quit Completely** (`POST /v1/daemon/shutdown`).
+  - Isolated standalone `--app` console window auto-detecting **Edge → Chrome → Brave → Vivaldi → Chromium** with per-browser isolated profiles (`webui-profile-<browser>`, zero personal browser accounts/bookmarks/extensions, focuses existing window on re-click, graceful default-browser fallback).
+  - Cross-platform Desktop shortcut installer (`app shortcut install|uninstall|status`, Web Console Settings toggle `GET/PUT /v1/config/shortcut`, first-login modal checkbox, and `deploy/install.ps1` auto-install).
+- **Web Console UX & Operations**:
+  - One-click **`↻ Restart Daemon`** (`POST /v1/daemon/restart`, admin-only) in top bar and Settings with auto-reconnect polling.
+  - Top bar **`⟳ Refresh`** button for standalone `--app` windows where browser chrome is hidden.
+  - Batch-drain manual LLM inbox curation (`POST /v1/config/automation/run-now` `max_items=20`, looping up to 25 batches with live progress).
+  - Outlier-resistant P5–P95 + tie-safe mid-rank PCA scaling and neighbor/mean-anchored Gaussian spread in `core/graph3d.py` so 2D/3D graphs stay evenly distributed even with unembedded memories.
+
+### Security & Reliability
+- **Full-Repo Audit Remediation (`test_v24_audit_remediation.py`)**:
+  - Enforced real Bearer authentication, scope authorization, `machine_binding`, unmounted client blocking, and `recall_traces` auditing on Direct-DB offline fallback (`core/direct_services.py`).
+  - Fixed `dsh` host recall audit trace recording (`record_trace=True, trace_client="dsh"`), unmounted `dsh` client enforcement, HTTP/1.1 `Connection: close` handling on unread/chunked bodies, and SQLite reentrant `SAVEPOINT` transactions.
+  - Hardened `InboxService.pull()` `bound_machine` isolation and atomic `commit()` guards, `handoff` safety + `human_verified` protection, and `shortcut.py` / `autostart.py` shell/VBS/freedesktop escaping + macOS/Linux `WorkingDirectory`/`PYTHONPATH` autostart support.
+  - Resolved Windows Desktop path via native `SHGetFolderPathW` (zero PowerShell console flash) and eliminated Settings autostart button blue-to-red flicker.
+
 ## [2.3.0] - 2026-12-06
 
 ### Added

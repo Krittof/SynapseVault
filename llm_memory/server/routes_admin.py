@@ -452,6 +452,8 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         tokens.authorize(tok, "embedding_config")
         body = ctx.read_json()
         action = str(body.get("action") or "both").strip().lower()
+        if action not in ("watch", "curate", "both"):
+            raise ValueError("action must be one of: watch, curate, both")
         out: dict[str, Any] = {"action": action}
         if action in ("watch", "both"):
             out["watch"] = s.automation.run_watch_once()

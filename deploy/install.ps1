@@ -20,6 +20,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+if ($Port -lt 1 -or $Port -gt 65535) { throw "Port must be between 1 and 65535 (got $Port)." }
+if ($DataDir -match '["\r\n]') { throw "DataDir must not contain quotes or newlines." }
 
 # 1. Verify Python 3.11+
 $pyCmd = Get-Command $PythonExe -ErrorAction Stop

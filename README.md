@@ -1,8 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.3.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.4.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
-[![Release: v2.3.0](https://img.shields.io/badge/release-v2.3.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.3.0)
+[![Release: v2.4.0](https://img.shields.io/badge/release-v2.4.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.4.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)

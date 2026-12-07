@@ -87,10 +87,24 @@ class TestDesktopApp(unittest.TestCase):
                 self.assertTrue(st1["installed"])
                 self.assertTrue(st1["path"].endswith(expected_ext))
                 txt = Path(st1["path"]).read_text(encoding="utf-8")
-                self.assertIn("app launch", txt)
+                self.assertIn("llm_memory.clients.cli", txt)
+                self.assertIn("launch", txt)
                 self.assertIn("8775", txt)
                 st2 = uninstall_desktop_shortcut(desktop_dir=desk, platform_name=plat)
                 self.assertFalse(st2["installed"])
+
+            # Security: reject injection via host, port, or newline-laden name
+            with self.assertRaises(ValueError):
+                install_desktop_shortcut(data_dir, host="127.0.0.1; id", port=8775, desktop_dir=desk, platform_name="macos")
+            with self.assertRaises(ValueError):
+                install_desktop_shortcut(data_dir, host="127.0.0.1", port=99999, desktop_dir=desk, platform_name="linux")
+            st_inj = install_desktop_shortcut(
+                data_dir, host="127.0.0.1", port=8775, name="Synapse\nExec=evil",
+                python_exe="/usr/bin/python3", desktop_dir=desk, platform_name="linux",
+            )
+            txt_inj = Path(st_inj["path"]).read_text(encoding="utf-8")
+            self.assertEqual(txt_inj.count("\nExec="), 1)
+            uninstall_desktop_shortcut(name="Synapse\nExec=evil", desktop_dir=desk, platform_name="linux")
 
             if os.name == "nt":
                 st_win = install_desktop_shortcut(
