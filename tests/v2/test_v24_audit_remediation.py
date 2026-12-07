@@ -229,6 +229,14 @@ class TestV24AuditRemediation(unittest.TestCase):
                 })
             self.assertEqual(e_unm.exception.status_code, 403)
             self.assertEqual(e_unm.exception.error_code, "client_unmounted")
+
+            # Restart endpoint: admin allowed (returns restarting=False in embedded test server), non-admin forbidden
+            rst = cli_adm.request("POST", "/v1/daemon/restart", {})
+            self.assertIn("restarting", rst)
+            self.assertFalse(rst["restarting"])
+            with self.assertRaises(HttpClientError) as e_rst:
+                cli_b.request("POST", "/v1/daemon/restart", {})
+            self.assertEqual(e_rst.exception.status_code, 403)
         finally:
             cli_a.close()
             cli_b.close()

@@ -3,7 +3,7 @@
  */
 import { closeDialog, copyText, el, friendlyError, showToast, state, t } from './lib/api.js';
 import { maybeAutoPromptEnvReview, openEnvReviewModal } from './lib/env_review_modal.js';
-import { openUpdateModal } from './lib/update_panel.js';
+import { openUpdateModal, triggerDaemonRestart } from './lib/update_panel.js';
 import { isTourActive, refreshTourLanguage, startSpotlightTour, stopSpotlightTour } from './lib/tour.js';
 import { renderAgentsView } from './views/agents.js';
 import { renderMemoriesView } from './views/memories.js';
@@ -179,14 +179,21 @@ function renderSidebar() {
 function renderStatusBar() {
   const pills = document.getElementById('statusPills');
   const pauseBtn = document.getElementById('pauseBtn');
+  const restartBtn = document.getElementById('restartBtn');
   pills.innerHTML = '';
   if (!state.status) {
     pauseBtn.classList.add('hidden');
+    restartBtn?.classList.add('hidden');
     return;
   }
   pauseBtn.classList.remove('hidden');
   const s = state.status;
   const zh = state.lang === 'zh';
+  if (restartBtn) {
+    restartBtn.classList.toggle('hidden', s.token_role !== 'admin');
+    restartBtn.textContent = zh ? '↻ 重启服务' : '↻ Restart';
+    restartBtn.title = zh ? '热重启本地 SynapseVault 后台守护进程（无黑框，自动重连）' : 'Restart local SynapseVault daemon (headless, auto-reconnect)';
+  }
   const activeCnt = s.counts?.active ?? 0;
   const inboxCnt = s.counts?.inbox_pending ?? 0;
   pills.appendChild(el('span', { className: 'pill pill-ok', text: `${zh ? '角色' : 'Role'}: ${s.token_role}` }));
@@ -388,6 +395,11 @@ async function boot() {
     } catch (err) {
       showToast(friendlyError(err));
     }
+  });
+
+  document.getElementById('restartBtn')?.addEventListener('click', (ev) => {
+    if (!state.status || state.status.token_role !== 'admin') return;
+    triggerDaemonRestart(ev.currentTarget);
   });
 
   let connecting = false;

@@ -436,7 +436,9 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         if action in ("watch", "both"):
             out["watch"] = s.automation.run_watch_once()
         if action in ("curate", "both"):
-            out["curate"] = s.automation.run_curate_once(scope=body.get("scope") or None)
+            raw_max = body.get("max_items")
+            eff_max = max(1, min(int(raw_max), 30)) if raw_max is not None else 12
+            out["curate"] = s.automation.run_curate_once(scope=body.get("scope") or None, max_items=eff_max)
         return 200, {"ok": True, "data": out}
 
     # --- Optional Persona Observer (Default OFF -> zero import, zero sidecar, 409) ---

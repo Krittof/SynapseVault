@@ -178,6 +178,13 @@ class MemoryDaemonServer(ThreadingHTTPServer):
         threading.Timer(0.6, self.shutdown).start()
         return True
 
+    def request_shutdown(self) -> bool:
+        if not self._allow_restart:
+            return False
+        self._restart_requested = False
+        threading.Timer(0.35, self.shutdown).start()
+        return True
+
     def shutdown_clean(self) -> None:
         for obj in (self.updater, self.automation):
             try:

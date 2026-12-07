@@ -27,6 +27,12 @@ def respawn_daemon_process(
     token_path: Path,
 ) -> None:
     """Re-launch the local daemon with the upgraded code after lock & socket are released."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    env = dict(os.environ)
+    existing_pp = env.get("PYTHONPATH", "")
+    root_str = str(repo_root)
+    if root_str not in existing_pp.split(os.pathsep):
+        env["PYTHONPATH"] = f"{root_str}{os.pathsep}{existing_pp}" if existing_pp else root_str
     cmd = [
         sys.executable, "-m", "llm_memory.clients.cli",
         "--data-dir", str(data_dir), "--db", str(db_path),
@@ -39,12 +45,33 @@ def respawn_daemon_process(
             | getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         )
-        subprocess.Popen(cmd, close_fds=True, creationflags=flags)
+        subprocess.Popen(
+            cmd,
+            cwd=root_str,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
     else:
+        os.chdir(root_str)
+        os.environ["PYTHONPATH"] = env["PYTHONPATH"]
         os.execv(sys.executable, cmd)
 
 
 def handle_update_route(ctx: RequestContext) -> RouteResult:
+    if ctx.path == "/v1/daemon/restart" and ctx.method == "POST":
+        s = ctx.server
+        s.tokens.authorize(ctx.token, "update_manage")
+        restarting = s.request_restart()
+        return 200, {"ok": True, "data": {"restarting": restarting, "pid": os.getpid()}}
+    if ctx.path == "/v1/daemon/shutdown" and ctx.method == "POST":
+        s = ctx.server
+        s.tokens.authorize(ctx.token, "update_manage")
+        stopping = s.request_shutdown()
+        return 200, {"ok": True, "data": {"stopping": stopping, "pid": os.getpid()}}
     if not ctx.path.startswith("/v1/update/"):
         return None
     s = ctx.server

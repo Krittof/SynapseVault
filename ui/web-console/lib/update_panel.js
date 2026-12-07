@@ -287,6 +287,42 @@ export function buildUpdateSettingsCard({ refreshStatus } = {}) {
   return { card, load };
 }
 
+export async function triggerDaemonRestart(btn = null) {
+  const zh = state.lang === 'zh';
+  if (!confirm(zh ? '确定立即重启本地 SynapseVault 后台守护进程？（重启约需 1–2 秒，页面将自动刷新重连）' : 'Restart the local SynapseVault daemon now? (Takes ~1-2s; page will reload automatically)')) {
+    return;
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await state.api.request('POST', '/v1/daemon/restart', {});
+    if (!res.restarting) {
+      showToast(zh ? '当前服务以嵌入式/测试模式运行，请手动重启守护进程' : 'Daemon is running in embedded mode; please restart manually');
+      if (btn) btn.disabled = false;
+      return;
+    }
+    showToast(zh ? '正在重启守护进程，等待重连...' : 'Restarting daemon, waiting to reconnect...');
+    await new Promise((r) => setTimeout(r, 900));
+    for (let i = 0; i < 25; i++) {
+      try {
+        const resp = await fetch(`${state.api.baseUrl}/v1/health`, { cache: 'no-store' });
+        if (resp.ok) {
+          showToast(zh ? '守护进程已重启，正在刷新控制台...' : 'Daemon restarted. Reloading...');
+          setTimeout(() => window.location.reload(), 400);
+          return;
+        }
+      } catch {
+        /* daemon restarting */
+      }
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    showToast(zh ? '等待重连超时，请手动刷新页面' : 'Reconnect timed out; please refresh the page');
+    if (btn) btn.disabled = false;
+  } catch (e) {
+    showToast(friendlyError(e));
+    if (btn) btn.disabled = false;
+  }
+}
+
 export function buildAutostartCard() {
   const zh = state.lang === 'zh';
   const card = el('div', { className: 'card' });
@@ -342,7 +378,18 @@ export function buildAutostartCard() {
         ? '💡 说明：v2.2+ 的 MCP / CLI / Hook 已支持守护进程停机时安全鉴权并直连本地 SQLite 离线兜底；但开启开机自启可让 Web 控制台、定时增量监听与自动整理、以及毫秒级热召回在登录后随时就绪（仅占 ~17–25 MB 内存、0 显存，无需管理员权限）。'
         : '💡 Note: v2.2+ MCP/CLI/hooks fall back to authenticated direct SQLite access offline when the daemon is stopped, while enabling autostart keeps the Web Console, background watcher/curator, and warm recall ready at login (~17–25 MB RAM, 0 VRAM, no admin required).',
     }),
-    el('div', { className: 'row-between', style: 'flex-wrap:wrap;gap:8px;' }, [statusPill, toggleBtn]),
+    el('div', { className: 'row-between', style: 'flex-wrap:wrap;gap:8px;' }, [
+      statusPill,
+      el('div', { className: 'row', style: 'gap:8px;' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm',
+          text: zh ? '↻ 重启守护进程' : '↻ Restart Daemon',
+          onClick: (ev) => triggerDaemonRestart(ev.currentTarget),
+        }),
+        toggleBtn,
+      ]),
+    ]),
     pathEl,
   );
   return { card, load };

@@ -415,15 +415,29 @@ export async function renderSettingsView(root, { refreshStatus }) {
       }),
       el('button', {
         className: 'btn',
-        text: zh ? '立即用 LLM 整理收件箱' : 'Curate Inbox Now',
-        onClick: async () => {
+        text: zh ? '立即用 LLM 整理收件箱（分批清空）' : 'Curate All Inbox Now',
+        onClick: async (ev) => {
+          const btn = ev.currentTarget;
+          const origTxt = btn.textContent;
+          btn.disabled = true;
+          let totCr = 0; let totCo = 0; let totSk = 0;
           try {
-            const r = await state.api.request('POST', '/v1/config/automation/run-now', { action: 'curate' });
-            const c = r.curate || {};
-            showToast(zh ? `LLM 整理完成：提炼入库 ${c.created_memories || 0} 条，归档 ${c.consolidated || 0} 条，过滤噪声 ${c.skipped || 0} 条` : `Curated: +${c.created_memories || 0} memories`);
-            await refreshStatus();
+            for (let round = 1; round <= 25 && btn.isConnected; round++) {
+              btn.textContent = zh ? `整理中（第 ${round} 批，已处理 ${totCo + totSk} 条）...` : `Curating batch ${round} (${totCo + totSk})...`;
+              const r = await state.api.request('POST', '/v1/config/automation/run-now', { action: 'curate', max_items: 20 });
+              const c = r.curate || {};
+              const co = Number(c.consolidated || 0);
+              const sk = Number(c.skipped === true ? 0 : (c.skipped || 0));
+              totCr += Number(c.created_memories || 0);
+              totCo += co;
+              totSk += sk;
+              await refreshStatus({ suppressAutoReview: true });
+              if ((co + sk) === 0 || c.skipped === true) break;
+            }
+            showToast(zh ? `LLM 批量整理完成：共提炼入库 ${totCr} 条，归档 ${totCo} 条，过滤噪声 ${totSk} 条` : `Curated all: +${totCr} memories, ${totCo} archived, ${totSk} noise`);
             await loadAutomation();
           } catch (e) { showToast(friendlyError(e)); }
+          finally { btn.disabled = false; btn.textContent = origTxt; }
         },
       }),
     ]),

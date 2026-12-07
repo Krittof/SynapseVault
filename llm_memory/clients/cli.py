@@ -229,9 +229,11 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
     p_hk = sub.add_parser("hook-inject", help="Fail-closed per-turn memory recall helper for Agent prompt hooks")
     from .cli_reflect import register_reflect_cli
+    from .desktop_app import register_app_subcommand, run_app_cli
     from .hook_inject import register_hook_inject_args
 
     register_reflect_cli(sub)
+    register_app_subcommand(sub)
     register_hook_inject_args(p_hk)
 
     args = parser.parse_args(cleaned_argv)
@@ -240,6 +242,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
     if args.cmd == "hook-inject":
         return _run_hook_inject(args, eff_data_dir)
+    if args.cmd == "app":
+        return run_app_cli(args, eff_data_dir)
 
     if args.cmd == "daemon":
         from ..server.daemon import run_daemon
