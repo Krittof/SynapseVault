@@ -128,12 +128,19 @@ export async function openUpdateModal({ refreshStatus, onChanged = null } = {}) 
         el('button', {
           className: 'btn',
           text: zh ? '忽略此版本' : 'Skip This Version',
-          onClick: async () => {
-            await state.api.request('PUT', '/v1/update/config', { skipped_version: next });
-            showToast(zh ? `已忽略 v${next} 提示` : `Skipped v${next}`);
-            closeDialog();
-            await refreshStatus?.({ suppressAutoReview: true });
-            await onChanged?.();
+          onClick: async (ev) => {
+            const btn = ev.currentTarget;
+            if (btn) btn.disabled = true;
+            try {
+              await state.api.request('PUT', '/v1/update/config', { skipped_version: next });
+              showToast(zh ? `已忽略 v${next} 提示` : `Skipped v${next}`);
+              closeDialog();
+              await refreshStatus?.({ suppressAutoReview: true });
+              await onChanged?.();
+            } catch (e) {
+              showToast(friendlyError(e));
+              if (btn) btn.disabled = false;
+            }
           },
         }),
       );
@@ -158,7 +165,7 @@ export async function openUpdateModal({ refreshStatus, onChanged = null } = {}) 
       }),
     );
 
-    if (info.release_url) {
+    if (info.release_url && /^https:\/\//i.test(String(info.release_url))) {
       actions.appendChild(
         el('a', {
           className: 'btn',
@@ -327,13 +334,13 @@ export function buildAutostartCard() {
   };
 
   card.append(
-    el('h3', { text: zh ? '开机自启与后台常驻（确保自动注入始终生效）' : 'Startup & Background Daemon (Required for Auto-Injection)' }),
+    el('h3', { text: zh ? '开机自启与后台常驻（保持 Web 控制台与定时自动整理随时就绪）' : 'Startup & Background Daemon (Keeps Console & Auto-Curator Ready)' }),
     el('div', {
       className: 'hint-box',
       style: 'margin:0 0 10px;border-color:rgba(251,191,36,0.5);color:var(--warn);font-size:13px;line-height:1.55;',
       text: zh
-        ? '⚠ 重要说明：不打开 / 未运行本地记忆库守护进程时，各 Agent 无法实现自动召回与记忆注入（会安全静默跳过，不会带入长期记忆）。开启开机自启后，守护进程在登录系统时自动后台无窗常驻（~17–25 MB 内存、0 显存，无需管理员权限）。'
-        : '⚠ Important: Agents cannot auto-recall or inject memories when the local SynapseVault daemon is not running (hooks fail closed silently). Enabling autostart keeps the daemon running headlessly at login (~17–25 MB RAM, 0 VRAM, no admin required).',
+        ? '💡 说明：v2.2+ 的 MCP / CLI / Hook 已支持守护进程停机时安全鉴权并直连本地 SQLite 离线兜底；但开启开机自启可让 Web 控制台、定时增量监听与自动整理、以及毫秒级热召回在登录后随时就绪（仅占 ~17–25 MB 内存、0 显存，无需管理员权限）。'
+        : '💡 Note: v2.2+ MCP/CLI/hooks fall back to authenticated direct SQLite access offline when the daemon is stopped, while enabling autostart keeps the Web Console, background watcher/curator, and warm recall ready at login (~17–25 MB RAM, 0 VRAM, no admin required).',
     }),
     el('div', { className: 'row-between', style: 'flex-wrap:wrap;gap:8px;' }, [statusPill, toggleBtn]),
     pathEl,

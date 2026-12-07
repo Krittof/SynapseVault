@@ -9,7 +9,6 @@ Zero-modification wire compatibility with:
 from __future__ import annotations
 
 from collections import OrderedDict
-import re
 import secrets
 import threading
 import time
@@ -27,44 +26,24 @@ from ..core.inbox import InboxService
 from ..core.policy import ContentBlockedError, assert_content_safe
 from ..core.retrieval import AdaptiveRetriever
 from ..core.store import MemoryStore, slugify_workspace
+from ..core.validators import ScopeForbiddenError, scope_matches_patterns
+from .dsh_validation import (
+    ALLOWED_FACT_KINDS,
+    HOST_RECALL_DEADLINE_MS,
+    MAX_PENDING_NONCES,
+    MAX_SEQ,
+    MAX_SESSIONS,
+    MENTION_POLICY_VERSION,
+    MOUNT_ID_RE as _MOUNT_ID_RE,
+    NONCE_TTL_SECONDS,
+    empty_recall_result as _empty_recall_result,
+    parse_validate_payload as _parse_validate_payload,
+    valid_label as _valid_label,
+    valid_seq as _valid_seq,
+)
 
 if TYPE_CHECKING:
     from .daemon import RequestContext, RouteResult
-
-MAX_SEQ = 2**53 - 1
-MAX_SESSIONS = 128
-MAX_PENDING_NONCES = 128
-NONCE_TTL_SECONDS = 15.0
-HOST_RECALL_DEADLINE_MS = 500.0  # Strict P99 <= 750ms even on loaded CI runners under fault injection
-MENTION_POLICY_VERSION = "mention-policy-v1"
-ALLOWED_FACT_KINDS = frozenset({"user_profile", "episode", "transient"})
-_MOUNT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-
-
-def _valid_label(value: Any) -> bool:
-    if not isinstance(value, str) or not value.strip() or len(value) > 128 or "\x00" in value:
-        return False
-    try:
-        value.encode("utf-8")
-    except UnicodeError:
-        return False
-    return True
-
-
-def _valid_seq(value: Any) -> bool:
-    return type(value) is int and 0 <= value <= MAX_SEQ
-
-
-def _empty_recall_result(*, nonce: str | None = None, reason: str | None = None) -> dict[str, Any]:
-    res: dict[str, Any] = {
-        "candidates": [],
-        "persona": {"version": None, "content": "", "blocked_terms": []},
-        "nonce": nonce,
-        "mention_policy": {"version": MENTION_POLICY_VERSION, "proactive": False},
-    }
-    if reason is not None:
-        res["reason"] = reason
-    return res
 
 
 class DshCompatBridge:
@@ -95,7 +74,15 @@ class DshCompatBridge:
                 removed += 1
             return removed
 
-    def handle_source_session(self, body: dict[str, Any], *, machine: str = "local") -> dict[str, Any]:
+    def handle_source_session(
+        self,
+        body: dict[str, Any],
+        *,
+        machine: str = "local",
+        token_id: str = "",
+        allowed_scopes: tuple[str, ...] = ("*",),
+        bound_machine: str | None = None,
+    ) -> dict[str, Any]:
         required = {"session_id", "client", "first_live_seq", "next_seq"}
         allowed = required | {"mount_id", "adapter_version", "title", "workspace"}
         if not isinstance(body, dict):
@@ -120,6 +107,15 @@ class DshCompatBridge:
 
         sid = body["session_id"]
         client_tag = f"dsh-{body['client']}"
+        existing_sess = self.store.get_source_session(sid)
+        requested_scope = (
+            slugify_workspace(workspace)
+            if workspace
+            else (str(existing_sess.get("mapped_scope") or "personal") if existing_sess else "personal")
+        )
+        if not scope_matches_patterns(requested_scope, allowed_scopes, bound_machine=bound_machine):
+            raise ScopeForbiddenError(f"Scope '{requested_scope}' is not permitted for this token")
+
         sess_row = self.store.upsert_source_session(
             sid,
             source_client=client_tag,
@@ -148,16 +144,30 @@ class DshCompatBridge:
                     "min_seq": body["first_live_seq"],
                     "mapped_scope": effective_scope,
                     "client": client_tag,
+                    "token_id": token_id,
+                    "allowed_scopes": tuple(allowed_scopes),
+                    "bound_machine": bound_machine,
                     "last_seen": time.monotonic(),
                 }
                 self._sessions[sid] = state
             else:
                 state["mapped_scope"] = effective_scope
                 state["client"] = client_tag
+                state["token_id"] = token_id
+                state["allowed_scopes"] = tuple(allowed_scopes)
+                state["bound_machine"] = bound_machine
                 state["last_seen"] = time.monotonic()
             return {"allowed": True, "grant_revision": state["grant_revision"], "min_seq": state["min_seq"]}
 
-    def handle_source_event(self, body: dict[str, Any], *, machine: str = "local") -> dict[str, Any]:
+    def handle_source_event(
+        self,
+        body: dict[str, Any],
+        *,
+        machine: str = "local",
+        token_id: str = "",
+        allowed_scopes: tuple[str, ...] = ("*",),
+        bound_machine: str | None = None,
+    ) -> dict[str, Any]:
         expected_keys = {"session_id", "event_id", "seq", "first_live_seq", "text", "grant_revision", "client"}
         if (
             not isinstance(body, dict)
@@ -193,9 +203,12 @@ class DshCompatBridge:
                 state is None
                 or state["grant_revision"] != body["grant_revision"]
                 or body["seq"] < max(state["min_seq"], body["first_live_seq"])
+                or (state.get("token_id") and token_id and state["token_id"] != token_id)
             ):
                 return {"accepted": False, "reason": "not_authorized"}
             mapped_scope = state["mapped_scope"]
+            if not scope_matches_patterns(mapped_scope, allowed_scopes, bound_machine=bound_machine):
+                return {"accepted": False, "reason": "not_authorized"}
 
         try:
             assert_content_safe(body["text"], blocked_terms=active_blocked_terms(self.store))
@@ -214,7 +227,12 @@ class DshCompatBridge:
         return {"accepted": True, "reason": "duplicate" if enq.get("deduplicated") else "accepted"}
 
     def handle_host_recall_query(
-        self, body: dict[str, Any], *, allowed_scopes: tuple[str, ...] = ("*",), bound_machine: str | None = None
+        self,
+        body: dict[str, Any],
+        *,
+        allowed_scopes: tuple[str, ...] = ("*",),
+        bound_machine: str | None = None,
+        token_id: str = "",
     ) -> dict[str, Any]:
         req_fields = {"session_id", "message_id", "query"}
         if (
@@ -251,14 +269,17 @@ class DshCompatBridge:
         persona_payload = compile_persona_for_host(persona_state)
 
         candidates: list[dict[str, Any]] = []
+        kept_raw_items: list[dict[str, Any]] = []
         sup_revs: dict[tuple[int, int], int] = {}
         search_reason: str | None = None
+        trace_meta: dict[str, Any] | None = None
 
         if not persona_only:
             try:
                 from ..core.budget import resolve_recall_budget
 
                 sess_client = str(sess.get("source_client") or "dsh") if sess else "dsh"
+                eff_machine = bound_machine or (str(sess.get("machine") or "local") if sess else "local")
                 eff_budget = resolve_recall_budget(gov, source_client=sess_client)
                 # Respect frozen dsh Node adapter HARD_MAX_ITEMS = 5 while allowing user to tune 1..5 + MMR
                 dsh_limit = max(1, min(int(eff_budget["limit"]), 5))
@@ -274,7 +295,7 @@ class DshCompatBridge:
                     respect_pause=True,
                     deadline_ms=min(self.retriever.deadline_ms, HOST_RECALL_DEADLINE_MS),
                     bound_machine=bound_machine,
-                    trace_machine=bound_machine or (str(sess.get("machine") or "local") if sess else "local"),
+                    trace_machine=eff_machine,
                 )
                 if search_res.get("degraded"):
                     search_reason = str(search_res.get("reason") or "degraded")
@@ -296,12 +317,44 @@ class DshCompatBridge:
                         "kind": item["kind"],
                         "mention": "on_topic",
                     })
+                    kept_raw_items.append(item)
                     sup_revs[(int(item["id"]), int(item["version"]))] = int(item.get("suppressed_revision", 0))
+                trace_meta = {
+                    "query": text,
+                    "scope": query_scope,
+                    "client": sess_client,
+                    "machine": eff_machine,
+                    "tier": str(search_res.get("tier") or "tier0_lexical_maxsim"),
+                    "degraded": bool(search_res.get("degraded", False)),
+                    "reason": str(search_res.get("reason") or "ok"),
+                    "mmr_applied": bool(search_res.get("mmr_applied", False)),
+                    "global_revision": int(search_res.get("global_revision", 0)),
+                    "elapsed_ms": float(search_res.get("elapsed_ms", 0.0)),
+                    "items_by_id": {int(it["id"]): it for it in kept_raw_items},
+                }
             except Exception:
                 search_reason = "search_unavailable"
 
         if not candidates and persona_payload["version"] is None:
             return _empty_recall_result(reason=search_reason)
+
+        if trace_meta is not None and kept_raw_items:
+            self.retriever._maybe_record_trace(
+                enabled=True,
+                query=trace_meta["query"],
+                scope=trace_meta["scope"],
+                channel="dsh_host",
+                client=trace_meta["client"],
+                machine=trace_meta["machine"],
+                tier=trace_meta["tier"],
+                degraded=trace_meta["degraded"],
+                reason=trace_meta["reason"],
+                mmr_applied=trace_meta["mmr_applied"],
+                guaranteed_count=0,
+                items=kept_raw_items,
+                global_revision=trace_meta["global_revision"],
+                elapsed_ms=trace_meta["elapsed_ms"],
+            )
 
         nonce = secrets.token_urlsafe(32)
         now_m = time.monotonic()
@@ -311,6 +364,9 @@ class DshCompatBridge:
                 self._pending.popitem(last=False)
             self._pending[nonce] = {
                 "session_id": sid,
+                "token_id": token_id,
+                "allowed_scopes": tuple(allowed_scopes),
+                "bound_machine": bound_machine,
                 "candidates": candidates,
                 "sup_revs": sup_revs,
                 "persona_revision": int(persona_state["revision"]),
@@ -328,54 +384,23 @@ class DshCompatBridge:
             packet["reason"] = search_reason
         return packet
 
-    def handle_host_recall_validate(self, body: dict[str, Any]) -> dict[str, Any]:
-        legacy = {"session_id", "nonce", "ids"}
-        extended = legacy | {"persona_version"}
-        if (
-            not isinstance(body, dict)
-            or set(body) not in (legacy, extended)
-            or not _valid_label(body["session_id"])
-            or not isinstance(body["nonce"], str)
-            or not (32 <= len(body["nonce"]) <= 128)
-            or not isinstance(body["ids"], list)
-        ):
-            raise ValueError("invalid recall validation")
-        has_persona = "persona_version" in body
-        persona_version = body.get("persona_version") if has_persona else None
-        if has_persona and persona_version is not None and (type(persona_version) is not int or persona_version < 1):
-            raise ValueError("invalid recall validation")
-
-        ids_in = body["ids"]
-        if len(ids_in) > 5 or ((not has_persona or persona_version is None) and len(ids_in) < 1):
-            raise ValueError("invalid recall validation")
-
-        new_shape: bool | None = None
-        seen_pairs: set[tuple[int, int]] = set()
-        for item in ids_in:
-            if not isinstance(item, dict):
-                raise ValueError("invalid recall validation")
-            keys = set(item)
-            if keys == {"id", "version"}:
-                item_shape = False
-            elif keys == {"id", "version", "mention"}:
-                item_shape = True
-            else:
-                raise ValueError("invalid recall validation")
-            if new_shape is None:
-                new_shape = item_shape
-            elif new_shape != item_shape:
-                raise ValueError("invalid recall validation")
-            if any(type(item[k]) is not int or item[k] < 1 for k in ("id", "version")):
-                raise ValueError("invalid recall validation")
-            if item_shape and item["mention"] not in ("on_topic", "may_volunteer"):
-                raise ValueError("invalid recall validation")
-            pair = (item["id"], item["version"])
-            if pair in seen_pairs:
-                raise ValueError("invalid recall validation")
-            seen_pairs.add(pair)
+    def handle_host_recall_validate(
+        self,
+        body: dict[str, Any],
+        *,
+        token_id: str = "",
+        allowed_scopes: tuple[str, ...] = ("*",),
+        bound_machine: str | None = None,
+    ) -> dict[str, Any]:
+        has_persona, persona_version, ids_in, new_shape = _parse_validate_payload(body)
 
         denied = {"allowed": False}
         with self._lock:
+            existing = self._pending.get(body["nonce"])
+            if existing is None:
+                return denied
+            if existing.get("token_id") and token_id and existing["token_id"] != token_id:
+                return denied
             entry = self._pending.pop(body["nonce"], None)
         if entry is None:
             return denied
@@ -411,6 +436,7 @@ class DshCompatBridge:
                     or int(row["suppressed_revision"]) != int(sup_revs.get((mid, ver), -1))
                     or not is_content_eligible_for_persona(row["content"], persona_state)
                     or not is_record_included(gov, source_client=row.get("source_client"), machine=row.get("machine"))
+                    or not scope_matches_patterns(str(row.get("scope") or "personal"), allowed_scopes, bound_machine=bound_machine)
                 ):
                     return denied
             return {"allowed": True}
@@ -444,17 +470,54 @@ def handle_dsh_compat_route(ctx: RequestContext) -> RouteResult:
     s, tok = ctx.server, ctx.token
     if ctx.path == "/api/source/session":
         s.tokens.authorize(tok, "dsh_source_session")
-        return 200, {"ok": True, "result": s.dsh.handle_source_session(ctx.read_json(), machine=tok.machine)}
+        bm = None if tok.role == "admin" else tok.machine
+        return 200, {
+            "ok": True,
+            "result": s.dsh.handle_source_session(
+                ctx.read_json(),
+                machine=tok.machine,
+                token_id=tok.token_id,
+                allowed_scopes=tok.allowed_scopes,
+                bound_machine=bm,
+            ),
+        }
     if ctx.path == "/api/source/event":
         s.tokens.authorize(tok, "dsh_source_event")
-        return 200, {"ok": True, "result": s.dsh.handle_source_event(ctx.read_json(), machine=tok.machine)}
+        bm = None if tok.role == "admin" else tok.machine
+        return 200, {
+            "ok": True,
+            "result": s.dsh.handle_source_event(
+                ctx.read_json(),
+                machine=tok.machine,
+                token_id=tok.token_id,
+                allowed_scopes=tok.allowed_scopes,
+                bound_machine=bm,
+            ),
+        }
     if ctx.path == "/api/host-recall/query":
         s.tokens.authorize(tok, "dsh_host_recall_query")
         bm = None if tok.role == "admin" else tok.machine
-        return 200, {"ok": True, "result": s.dsh.handle_host_recall_query(ctx.read_json(), allowed_scopes=tok.allowed_scopes, bound_machine=bm)}
+        return 200, {
+            "ok": True,
+            "result": s.dsh.handle_host_recall_query(
+                ctx.read_json(),
+                allowed_scopes=tok.allowed_scopes,
+                bound_machine=bm,
+                token_id=tok.token_id,
+            ),
+        }
     if ctx.path == "/api/host-recall/validate":
         s.tokens.authorize(tok, "dsh_host_recall_validate")
-        return 200, {"ok": True, "result": s.dsh.handle_host_recall_validate(ctx.read_json())}
+        bm = None if tok.role == "admin" else tok.machine
+        return 200, {
+            "ok": True,
+            "result": s.dsh.handle_host_recall_validate(
+                ctx.read_json(),
+                token_id=tok.token_id,
+                allowed_scopes=tok.allowed_scopes,
+                bound_machine=bm,
+            ),
+        }
     if ctx.path == "/api/bridge/query":
         s.tokens.authorize(tok, "dsh_bridge_query")
         bm = None if tok.role == "admin" else tok.machine

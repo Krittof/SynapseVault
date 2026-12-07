@@ -55,9 +55,16 @@ export async function renderSettingsView(root, { refreshStatus }) {
     deep: { limit: 8, max_guaranteed: 2, max_chars: 3200, mmr: true, mmr_lambda: 0.78, adaptive: true, min_score: 0.20, min_ratio_to_top: 0.35 },
   };
 
+  let budgetSeq = 0;
+  let embedSeq = 0;
+  let autoSeq = 0;
+  let obsSeq = 0;
+
   const loadBudget = async () => {
+    const mySeq = ++budgetSeq;
     try {
       const res = await state.api.request('GET', '/v1/config/recall-budget');
+      if (mySeq !== budgetSeq || !rOverridesBox.isConnected) return;
       if (res.presets) cachedPresets = res.presets;
       const b = res.recall_budget || cachedPresets.balanced;
       applyPreset(b);
@@ -72,15 +79,19 @@ export async function renderSettingsView(root, { refreshStatus }) {
               className: 'btn btn-sm btn-danger',
               text: zh ? '移除覆盖' : 'Remove',
               onClick: async () => {
-                await state.api.request('PUT', '/v1/config/recall-budget', { client_overrides: { [cname]: null } });
-                showToast(zh ? `已移除 ${cname} 的专属预算` : `Removed override for ${cname}`);
-                await loadBudget();
+                try {
+                  await state.api.request('PUT', '/v1/config/recall-budget', { client_overrides: { [cname]: null } });
+                  showToast(zh ? `已移除 ${cname} 的专属预算` : `Removed override for ${cname}`);
+                  await loadBudget();
+                } catch (e) { showToast(friendlyError(e)); }
               },
             }),
           ]));
         }
       }
-    } catch (e) { rStatus.textContent = friendlyError(e); }
+    } catch (e) {
+      if (mySeq === budgetSeq && rStatus.isConnected) rStatus.textContent = friendlyError(e);
+    }
   };
 
   rCard.append(
@@ -204,18 +215,27 @@ export async function renderSettingsView(root, { refreshStatus }) {
   tierSel.addEventListener('change', syncTierUI);
 
   const loadEmbed = async () => {
+    const mySeq = ++embedSeq;
     try {
       const cfg = await state.api.request('GET', '/v1/config/embedding');
+      if (mySeq !== embedSeq || !eInfo.isConnected) return;
       tierSel.value = cfg.tier_mode || 'tier0';
       urlIn.value = cfg.url || '';
       modelIn.value = cfg.model || '';
       llamaIn.value = cfg.llama_server || '';
       ggufIn.value = cfg.model_path || '';
+      const hasEmbedKey = Boolean(cfg.has_api_key);
+      keyIn.classList.toggle('input-saved', hasEmbedKey);
+      keyIn.placeholder = hasEmbedKey
+        ? (zh ? '✓ API Key 已安全保存（留空保持不变，输入可覆盖）' : '✓ API Key saved (leave blank to keep, type to replace)')
+        : (zh ? 'API Key（仅写入保存，永不回显）' : 'API Key (write-only, never echoed)');
       eInfo.textContent = zh
-        ? `当前生效引擎: ${cfg.active_tier} · 已存 API Key: ${cfg.has_api_key ? '是' : '否'} · 逻辑指纹: ${cfg.active_fingerprint || '无（零模型）'}`
-        : `Active: ${cfg.active_tier} · Key saved: ${cfg.has_api_key ? 'Yes' : 'No'} · Fingerprint: ${cfg.active_fingerprint || 'none'}`;
+        ? `当前生效引擎: ${cfg.active_tier} · 已存 API Key: ${hasEmbedKey ? '是' : '否'} · 逻辑指纹: ${cfg.active_fingerprint || '无（零模型）'}`
+        : `Active: ${cfg.active_tier} · Key saved: ${hasEmbedKey ? 'Yes' : 'No'} · Fingerprint: ${cfg.active_fingerprint || 'none'}`;
       syncTierUI();
-    } catch (e) { eInfo.textContent = friendlyError(e); }
+    } catch (e) {
+      if (mySeq === embedSeq && eInfo.isConnected) eInfo.textContent = friendlyError(e);
+    }
   };
 
   eCard.append(
@@ -269,8 +289,10 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const aStatus = el('p', { className: 'muted', style: 'margin:4px 0 10px;' });
 
   const loadAutomation = async () => {
+    const mySeq = ++autoSeq;
     try {
       const cfg = await state.api.request('GET', '/v1/config/automation');
+      if (mySeq !== autoSeq || !aStatus.isConnected) return;
       watchChk.checked = Boolean(cfg.auto_watch_enabled);
       watchIntIn.value = String(cfg.watch_interval_s || 60);
       curateChk.checked = Boolean(cfg.llm_curate_enabled);
@@ -436,9 +458,11 @@ export async function renderSettingsView(root, { refreshStatus }) {
   const oCard = el('div', { className: 'card' });
   const oBody = el('div');
   const loadObserver = async () => {
-    oBody.innerHTML = '';
+    const mySeq = ++obsSeq;
     try {
       const res = await state.api.request('GET', '/v1/optional/persona-observer/toggle');
+      if (mySeq !== obsSeq || !oBody.isConnected) return;
+      oBody.innerHTML = '';
       const enabled = Boolean(res.enabled);
       oBody.appendChild(el('div', { className: 'row-between' }, [
         el('span', {
@@ -451,9 +475,11 @@ export async function renderSettingsView(root, { refreshStatus }) {
           className: enabled ? 'btn btn-danger btn-sm' : 'btn btn-primary btn-sm',
           text: enabled ? t('settings.disableBtn') : t('settings.enableBtn'),
           onClick: async () => {
-            await state.api.request('PUT', '/v1/optional/persona-observer/toggle', { enabled: !enabled });
-            await refreshStatus();
-            await loadObserver();
+            try {
+              await state.api.request('PUT', '/v1/optional/persona-observer/toggle', { enabled: !enabled });
+              await refreshStatus();
+              await loadObserver();
+            } catch (e) { showToast(friendlyError(e)); }
           },
         }),
       ]));
@@ -463,17 +489,26 @@ export async function renderSettingsView(root, { refreshStatus }) {
             className: 'btn btn-sm',
             text: t('settings.scanBtn'),
             onClick: async () => {
-              const sc = await state.api.request('POST', '/v1/optional/persona-observer/scan', { scope: 'personal' });
-              showToast(zh ? `扫描完成：${sc.created ? '已生成新建议' : '暂无新建议'} (${sc.reason || 'ok'})` : `Scan: ${sc.status} (${sc.reason || 'ok'})`);
-              await loadObserver();
+              try {
+                const sc = await state.api.request('POST', '/v1/optional/persona-observer/scan', { scope: 'personal' });
+                showToast(zh ? `扫描完成：${sc.created ? '已生成新建议' : '暂无新建议'} (${sc.reason || 'ok'})` : `Scan: ${sc.status} (${sc.reason || 'ok'})`);
+                await loadObserver();
+              } catch (e) { showToast(friendlyError(e)); }
             },
           }),
         ]));
         for (const sg of res.suggestions || []) {
+          const decideObs = async (decision, toastOk = false) => {
+            try {
+              await state.api.request('POST', '/v1/optional/persona-observer/decide', { suggestion_id: sg.id, decision });
+              if (toastOk) showToast(t('common.saved'));
+              await loadObserver();
+            } catch (e) { showToast(friendlyError(e)); }
+          };
           const btns = sg.status === 'pending' ? el('div', { className: 'row' }, [
-            el('button', { className: 'btn btn-sm btn-primary', text: t('settings.acceptBtn'), onClick: async () => { await state.api.request('POST', '/v1/optional/persona-observer/decide', { suggestion_id: sg.id, decision: 'accept' }); showToast(t('common.saved')); await loadObserver(); } }),
-            el('button', { className: 'btn btn-sm', text: t('settings.rejectBtn'), onClick: async () => { await state.api.request('POST', '/v1/optional/persona-observer/decide', { suggestion_id: sg.id, decision: 'reject' }); await loadObserver(); } }),
-            el('button', { className: 'btn btn-sm btn-danger', text: t('settings.dismissBtn'), onClick: async () => { await state.api.request('POST', '/v1/optional/persona-observer/decide', { suggestion_id: sg.id, decision: 'dismiss_forever' }); await loadObserver(); } }),
+            el('button', { className: 'btn btn-sm btn-primary', text: t('settings.acceptBtn'), onClick: () => decideObs('accept', true) }),
+            el('button', { className: 'btn btn-sm', text: t('settings.rejectBtn'), onClick: () => decideObs('reject') }),
+            el('button', { className: 'btn btn-sm btn-danger', text: t('settings.dismissBtn'), onClick: () => decideObs('dismiss_forever') }),
           ]) : el('span', { className: 'pill', text: `${zh ? '处理结果' : 'Status'}: ${sg.status}` });
           const preview = zh
             ? `【当前草稿】\n${sg.diff?.before || '（空）'}\n\n【建议修改为】\n${sg.proposed_content}`

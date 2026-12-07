@@ -21,23 +21,29 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
   const modCard = el('div', { className: 'card', 'data-tour': 'modules-card' });
   const wrap = el('div', { className: 'grid-2' });
   const left = el('div', { className: 'card' });
+  const leftList = el('div');
   const right = el('div', { className: 'card' });
+  let modSeq = 0;
+  let topicsSeq = 0;
+  let detailSeq = 0;
 
   const renderModules = async () => {
-    modCard.innerHTML = '';
-    modCard.appendChild(el('h3', {}, [
-      zh ? '🧩 模块化记忆包（核心记忆 · 本机环境 · 项目/客户 · 专题）' : '🧩 Modular Memory Packs (Core · Machine Env · Project · Topic)',
-      helpIcon('topics'),
-    ]));
-    modCard.appendChild(el('p', {
-      className: 'muted',
-      style: 'margin-top:0;font-size:12px;',
-      text: zh
-        ? '核心记忆 (personal)、本机环境 (env:<machine>) 与各项目/客户模块独立管理。客户或任务完成后，一键「解除挂载」即可退出后续注入且零数据丢失。'
-        : 'Manage Core (personal), Machine Environment (env:<machine>), Project/Client scopes, and Topics independently. Unmount stops future recall with zero data loss.',
-    }));
+    const mySeq = ++modSeq;
     try {
       const data = await state.api.request('GET', '/v1/modules');
+      if (mySeq !== modSeq || !modCard.isConnected) return;
+      modCard.innerHTML = '';
+      modCard.appendChild(el('h3', {}, [
+        zh ? '🧩 模块化记忆包（核心记忆 · 本机环境 · 项目/客户 · 专题）' : '🧩 Modular Memory Packs (Core · Machine Env · Project · Topic)',
+        helpIcon('topics'),
+      ]));
+      modCard.appendChild(el('p', {
+        className: 'muted',
+        style: 'margin-top:0;font-size:12px;',
+        text: zh
+          ? '核心记忆 (personal)、本机环境 (env:<machine>) 与各项目/客户模块独立管理。客户或任务完成后，一键「解除挂载」即可退出后续注入且零数据丢失。'
+          : 'Manage Core (personal), Machine Environment (env:<machine>), Project/Client scopes, and Topics independently. Unmount stops future recall with zero data loss.',
+      }));
       const runAction = async (payload, confirmMsg) => {
         if (confirmMsg && !confirm(confirmMsg)) return;
         try {
@@ -170,17 +176,51 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
       tbl.appendChild(tbody);
       modCard.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) {
+      if (mySeq !== modSeq || !modCard.isConnected) return;
+      modCard.innerHTML = '';
       modCard.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
   };
 
-  left.appendChild(el('h3', {}, [t('topics.title'), helpIcon('topics')]));
+  left.append(el('h3', {}, [t('topics.title'), helpIcon('topics')]), leftList);
   right.appendChild(el('p', { className: 'muted', text: t('topics.selectHint') }));
 
+  const loadTopicsList = async (selectedTopic = null) => {
+    const mySeq = ++topicsSeq;
+    try {
+      const res = await state.api.request('GET', '/v1/topics');
+      if (mySeq !== topicsSeq || !leftList.isConnected) return;
+      leftList.innerHTML = '';
+      const topics = res.topics || [];
+      if (!topics.length) {
+        leftList.appendChild(el('p', { className: 'muted', text: t('common.noData') }));
+        return;
+      }
+      for (const tp of topics) {
+        leftList.appendChild(el('button', {
+          className: 'nav-btn',
+          onClick: () => loadDetail(tp.topic),
+        }, [
+          el('span', { text: `#${tp.topic}` }),
+          el('span', { className: 'muted', text: `${tp.active} active · ${tp.supersedes} sup · ${tp.conflicts} conf` }),
+        ]));
+      }
+      if (selectedTopic === null) {
+        await loadDetail(topics[0].topic);
+      }
+    } catch (e) {
+      if (mySeq !== topicsSeq || !leftList.isConnected) return;
+      leftList.innerHTML = '';
+      leftList.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
+    }
+  };
+
   const loadDetail = async (topicName) => {
-    right.innerHTML = '';
+    const mySeq = ++detailSeq;
     try {
       const view = await state.api.request('GET', `/v1/topics/${encodeURIComponent(topicName)}`);
+      if (mySeq !== detailSeq || !right.isConnected) return;
+      right.innerHTML = '';
       right.appendChild(el('h3', { text: `#${view.topic} (${view.total})` }));
 
       right.appendChild(el('h4', { text: `${t('topics.current')} (${view.current.length})` }));
@@ -215,7 +255,8 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
                 await state.api.request('DELETE', `/v1/relations/${pair.relation.id}`);
               }
               showToast(zh ? `已拍板：采纳 #${winnerId}（自动折叠旧记忆 #${loserId}）` : `Resolved: adopted #${winnerId} (superseded #${loserId})`);
-              await loadDetail(topicName);
+              if (refreshStatus) await refreshStatus();
+              await Promise.all([loadTopicsList(topicName), loadDetail(topicName)]);
             } catch (e) { showToast(friendlyError(e)); }
           };
           right.appendChild(el('div', { className: 'card', style: 'border-color:rgba(248,113,113,0.5);margin-bottom:8px;' }, [
@@ -240,32 +281,13 @@ export async function renderTopicsView(root, { refreshStatus } = {}) {
         }
       }
     } catch (e) {
-      right.appendChild(el('p', { className: 'err', text: e.message }));
+      if (mySeq !== detailSeq || !right.isConnected) return;
+      right.innerHTML = '';
+      right.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
   };
 
-  await renderModules();
-  try {
-    const res = await state.api.request('GET', '/v1/topics');
-    const topics = res.topics || [];
-    if (!topics.length) {
-      left.appendChild(el('p', { className: 'muted', text: t('common.noData') }));
-    } else {
-      for (const tp of topics) {
-        left.appendChild(el('button', {
-          className: 'nav-btn',
-          onClick: () => loadDetail(tp.topic),
-        }, [
-          el('span', { text: `#${tp.topic}` }),
-          el('span', { className: 'muted', text: `${tp.active} active · ${tp.supersedes} sup · ${tp.conflicts} conf` }),
-        ]));
-      }
-      await loadDetail(topics[0].topic);
-    }
-  } catch (e) {
-    left.appendChild(el('p', { className: 'err', text: e.message }));
-  }
-
   wrap.append(left, right);
   root.append(modCard, wrap);
+  await Promise.all([renderModules(), loadTopicsList()]);
 }

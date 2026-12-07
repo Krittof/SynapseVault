@@ -410,7 +410,8 @@ def import_selected_sessions(
         cand = by_key.get(key)
         if cand is None:
             continue
-        title, workspace, msgs = _extract_candidate(cand, max_msgs=max_turns_per_session)
+        eff_max = 10_000 if incremental else max_turns_per_session
+        title, workspace, msgs = _extract_candidate(cand, max_msgs=eff_max)
         if not msgs:
             continue
         start_idx = existing_seq.get(key, 0) if incremental else 0
@@ -418,16 +419,8 @@ def import_selected_sessions(
             continue
 
         scope = slugify_workspace(workspace) if workspace else "personal"
-        store.upsert_source_session(
-            key,
-            source_client=cand.agent,
-            machine="local",
-            title=title,
-            workspace=workspace,
-            mapped_scope=scope,
-            last_seq=len(msgs),
-        )
-        imported_sessions += 1
+        last_good_seq = start_idx
+        sess_had_progress = False
 
         for idx in range(start_idx, len(msgs)):
             clipped = msgs[idx][:1800]
@@ -435,36 +428,56 @@ def import_selected_sessions(
                 assert_content_safe(clipped, blocked_terms=blocked_terms)
             except ContentBlockedError:
                 blocked_count += 1
+                last_good_seq = idx + 1
+                sess_had_progress = True
                 continue
-            if mode == "direct":
-                saved = store.add_memory(
-                    clipped,
-                    kind="episode",
-                    scope=scope,
-                    topic=workspace.lower() if workspace else "imported-session",
-                    source_client=cand.agent,
-                    machine="local",
-                    session_ref=key,
-                    actor="session-import",
-                )
-                if saved.get("deduplicated"):
-                    duplicates += 1
+            try:
+                if mode == "direct":
+                    saved = store.add_memory(
+                        clipped,
+                        kind="episode",
+                        scope=scope,
+                        topic=workspace.lower() if workspace else "imported-session",
+                        source_client=cand.agent,
+                        machine="local",
+                        session_ref=key,
+                        actor="session-import",
+                    )
+                    if saved.get("deduplicated"):
+                        duplicates += 1
+                    else:
+                        created_memories += 1
                 else:
-                    created_memories += 1
-            else:
-                res = inbox.enqueue(
-                    clipped,
-                    scope=scope,
-                    source_client=cand.agent,
-                    machine="local",
-                    session_ref=key,
-                    event_key=f"{key}:{idx}",
-                    metadata={"session_title": title, "workspace": workspace},
-                )
-                if res.get("deduplicated"):
-                    duplicates += 1
-                else:
-                    enqueued += 1
+                    res = inbox.enqueue(
+                        clipped,
+                        scope=scope,
+                        source_client=cand.agent,
+                        machine="local",
+                        session_ref=key,
+                        event_key=f"{key}:{idx}",
+                        metadata={"session_title": title, "workspace": workspace},
+                    )
+                    if res.get("deduplicated"):
+                        duplicates += 1
+                    else:
+                        enqueued += 1
+                last_good_seq = idx + 1
+                sess_had_progress = True
+            except Exception:
+                # Stop advancing contiguous cursor at first transient write failure so later runs retry cleanly.
+                break
+
+        if sess_had_progress or not incremental:
+            store.upsert_source_session(
+                key,
+                source_client=cand.agent,
+                machine="local",
+                title=title,
+                workspace=workspace,
+                mapped_scope=scope,
+                last_seq=last_good_seq,
+            )
+            imported_sessions += 1
 
     return {
         "mode": mode,

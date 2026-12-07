@@ -217,7 +217,12 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
             api_key=str(body["api_key"]).strip() if body.get("api_key") else str(cur.get("api_key") or ""),
             timeout_s=min(float(body.get("timeout_s") or 10.0), 15.0),
         )
-        dim = probe.probe_dimension()
+        try:
+            dim = probe.probe_dimension()
+        except ValueError:
+            raise
+        except Exception as exc:
+            return 502, {"ok": False, "error": "upstream_error", "message": f"Embedding probe failed: {exc}"}
         return 200, {
             "ok": True,
             "data": {

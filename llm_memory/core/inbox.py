@@ -7,6 +7,7 @@ session_ref, event_key`) with lease-based `claim_token` pull and atomic commit.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import secrets
 import urllib.parse
@@ -16,7 +17,7 @@ from typing import Any, Iterable
 from .db import sha256_text, utc_now
 from .governance import active_blocked_terms, is_record_auto_consolidate, load_governance
 from .policy import ContentBlockedError, assert_content_safe
-from .validators import RESERVED_REVIEW_METADATA_KEYS, build_scope_filter_sql, scope_matches_patterns
+from .validators import RESERVED_REVIEW_METADATA_KEYS, ScopeForbiddenError, build_scope_filter_sql, scope_matches_patterns
 from .relations import RelationsService
 from .store import (
     INBOX_STATUSES,
@@ -209,6 +210,20 @@ class InboxService:
                 )
         return {"updated": int(cur.rowcount)}
 
+    def reclaim_stale_claims(self, max_age_s: int = 600) -> int:
+        """Reset abandoned `claimed` inbox rows older than `max_age_s` back to `pending`."""
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(seconds=max(1, int(max_age_s)))
+        ).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        now = utc_now()
+        with self.db.write() as conn:
+            cur = conn.execute(
+                "UPDATE inbox_events SET status='pending', claim_token=NULL, updated_at=? "
+                "WHERE status='claimed' AND updated_at < ?",
+                (now, cutoff),
+            )
+            return int(cur.rowcount or 0)
+
     # --- CurationStrategy: pull & commit ---
 
     def pull(
@@ -221,18 +236,27 @@ class InboxService:
         claim: bool = True,
         exclude_staged_promotions: bool = True,
     ) -> dict[str, Any]:
+        self.reclaim_stale_claims(max_age_s=600)
         gov = load_governance(self.store)
         blocked_terms = active_blocked_terms(self.store)
 
         query_scopes: list[str] | None = None
         query_scope: str | None = None
-        if allowed_scopes is not None and "*" not in set(allowed_scopes):
-            if scope is not None:
-                query_scopes = [normalize_scope(scope)]
+        eff_pats = [s.strip() for s in allowed_scopes if isinstance(s, str) and s.strip()] if allowed_scopes is not None else ["*"]
+        if scope is not None:
+            norm_sc = normalize_scope(scope)
+            if (allowed_scopes is not None or bound_machine is not None) and not scope_matches_patterns(norm_sc, eff_pats, bound_machine=bound_machine):
+                return {
+                    "scope": norm_sc, "claim_token": None, "global_revision": self.store.global_revision(),
+                    "instructions": CONSOLIDATION_PROMPT, "existing_topics": [], "inbox_events": [],
+                    "blocked_inbox_ids": [], "skipped_by_governance": 0, "has_work": False,
+                }
+            if "*" not in eff_pats:
+                query_scopes = [norm_sc]
             else:
-                query_scopes = [s.strip() for s in allowed_scopes if isinstance(s, str) and s.strip()]
-        elif scope is not None:
-            query_scope = normalize_scope(scope)
+                query_scope = norm_sc
+        elif allowed_scopes is not None and "*" not in eff_pats:
+            query_scopes = eff_pats
 
         inbox_rows = self.list_events(
             status="pending",
@@ -280,7 +304,7 @@ class InboxService:
         ]
         existing_topics = sorted({
             str(m.get("topic") or "").strip()
-            for m in self.store.list_memories(scope=query_scope, scopes=query_scopes, limit=300)
+            for m in self.store.list_memories(scope=query_scope, scopes=query_scopes, bound_machine=bound_machine, limit=300)
             if str(m.get("topic") or "").strip()
         })[:60]
 
@@ -319,86 +343,142 @@ class InboxService:
         def _scope_ok(target_scope: str) -> bool:
             return scope_matches_patterns(target_scope, scope_set, bound_machine=bound_machine)
 
+        clean_inbox_ids = [int(i) for i in inbox_ids if type(i) is int and i > 0]
+        clean_skip_ids = [int(i) for i in skip_inbox_ids if type(i) is int and i > 0]
+
+        def _validate_target_events(conn: Any, ids: list[int], *, is_skip: bool) -> list[int]:
+            if not ids:
+                return []
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT id, scope, machine, status, claim_token, metadata FROM inbox_events WHERE id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            valid_ids: list[int] = []
+            for row in rows:
+                eid = int(row["id"])
+                if not _scope_ok(str(row["scope"] or "personal")):
+                    raise ScopeForbiddenError(f"Inbox event #{eid} scope '{row['scope']}' is not allowed")
+                if bound_machine is not None and str(row["machine"] or "") != bound_machine:
+                    raise ScopeForbiddenError(f"Inbox event #{eid} belongs to machine '{row['machine']}'")
+                try:
+                    meta = json.loads(row["metadata"] or "{}")
+                except json.JSONDecodeError:
+                    meta = {}
+                if isinstance(meta, dict) and meta.get("requires_human_confirm"):
+                    raise ScopeForbiddenError(f"Inbox event #{eid} requires human confirmation")
+                st = str(row["status"] or "")
+                ct = row["claim_token"]
+                if claim_token:
+                    if is_skip:
+                        if not ((ct == claim_token and st == "claimed") or (ct is None and st == "pending")):
+                            continue
+                    else:
+                        if not (ct == claim_token and st == "claimed"):
+                            continue
+                else:
+                    if st != "pending" and not (st == "claimed" and ct is None):
+                        continue
+                valid_ids.append(eid)
+            return valid_ids
+
         created_ids: list[int] = []
         deduplicated_ids: list[int] = []
         rejected: list[dict[str, Any]] = []
         idx_to_id: dict[int, int] = {}
-
-        for idx, item in enumerate(memories_in):
-            if not isinstance(item, dict):
-                rejected.append({"index": idx, "reason": "not_an_object"})
-                continue
-            content = str(item.get("content") or "").strip()
-            terms_raw = item.get("search_terms") if isinstance(item.get("search_terms"), list) else []
-            terms = [str(t).strip() for t in terms_raw if str(t).strip()]
-            kind = str(item.get("kind") or "episode").strip()
-            if kind not in KINDS:
-                kind = "episode"
-            target_scope = normalize_scope(item.get("scope") or default_scope)
-            if not _scope_ok(target_scope):
-                rejected.append({"index": idx, "error": "ScopeForbidden", "message": f"Scope '{target_scope}' not allowed"})
-                continue
-            topic = str(item.get("topic") or "").strip()
-            source_client = str(item.get("source_client") or actor).strip() or actor
-            machine = bound_machine or str(item.get("machine") or "local").strip() or "local"
-            session_ref = str(item.get("session_ref") or "").strip()
-            try:
-                assert_content_safe(content, terms, blocked_terms=blocked_terms)
-                saved = self.store.add_memory(
-                    content,
-                    kind=kind,
-                    scope=target_scope,
-                    search_terms=terms,
-                    topic=topic,
-                    source_client=source_client,
-                    machine=machine,
-                    session_ref=session_ref,
-                    pinned=False,
-                    source_authority=item.get("source_authority"),
-                    actor=actor,
-                )
-                mid = int(saved["id"])
-                idx_to_id[idx] = mid
-                if saved.get("deduplicated"):
-                    deduplicated_ids.append(mid)
-                else:
-                    created_ids.append(mid)
-            except Exception as exc:
-                rejected.append({"index": idx, "error": type(exc).__name__, "message": str(exc)})
-
         relations_added = 0
-        for rel in relations_in:
-            if not isinstance(rel, dict):
-                continue
-            raw_src, raw_dst = rel.get("source_id"), rel.get("target_id")
-            src_id = raw_src if (type(raw_src) is int and raw_src > 0) else None
-            dst_id = raw_dst if (type(raw_dst) is int and raw_dst > 0) else None
-            if src_id is None and type(rel.get("source_idx")) is int:
-                src_id = idx_to_id.get(rel["source_idx"])
-            if dst_id is None and type(rel.get("target_idx")) is int:
-                dst_id = idx_to_id.get(rel["target_idx"])
-            rel_type = str(rel.get("relation_type") or "related").strip()
-            if rel_type not in RELATION_TYPES:
-                rel_type = "related"
-            if type(src_id) is int and type(dst_id) is int and src_id != dst_id:
-                src_mem = self.store.get_memory(src_id)
-                dst_mem = self.store.get_memory(dst_id)
-                if src_mem is None or dst_mem is None:
-                    continue
-                if not (_scope_ok(src_mem["scope"]) and _scope_ok(dst_mem["scope"])):
-                    continue
-                try:
-                    self.relations.add_relation(src_id, dst_id, rel_type, weight=float(rel.get("weight", 1.0)))
-                    relations_added += 1
-                except Exception:
-                    pass
+        marked_consolidated = 0
+        marked_skipped = 0
 
-        marked_consolidated = self.mark_events(
-            [int(i) for i in inbox_ids if isinstance(i, int)], "consolidated", claim_token=claim_token
-        )["updated"]
-        marked_skipped = self.mark_events(
-            [int(i) for i in skip_inbox_ids if isinstance(i, int)], "skipped", claim_token=claim_token
-        )["updated"]
+        with self.db.write() as conn:
+            allowed_consolidate_ids = _validate_target_events(conn, clean_inbox_ids, is_skip=False)
+            allowed_skip_ids = _validate_target_events(conn, clean_skip_ids, is_skip=True)
+
+            for idx, item in enumerate(memories_in):
+                if not isinstance(item, dict):
+                    rejected.append({"index": idx, "reason": "not_an_object"})
+                    continue
+                content = str(item.get("content") or "").strip()
+                terms_raw = item.get("search_terms") if isinstance(item.get("search_terms"), list) else []
+                terms = [str(t).strip() for t in terms_raw if str(t).strip()]
+                kind = str(item.get("kind") or "episode").strip()
+                if kind not in KINDS:
+                    kind = "episode"
+                target_scope = normalize_scope(item.get("scope") or default_scope)
+                if not _scope_ok(target_scope):
+                    rejected.append({"index": idx, "error": "ScopeForbidden", "message": f"Scope '{target_scope}' not allowed"})
+                    continue
+                topic = str(item.get("topic") or "").strip()
+                source_client = str(item.get("source_client") or actor).strip() or actor
+                machine = bound_machine or str(item.get("machine") or "local").strip() or "local"
+                session_ref = str(item.get("session_ref") or "").strip()
+                try:
+                    assert_content_safe(content, terms, blocked_terms=blocked_terms)
+                    saved = self.store.add_memory(
+                        content,
+                        kind=kind,
+                        scope=target_scope,
+                        search_terms=terms,
+                        topic=topic,
+                        source_client=source_client,
+                        machine=machine,
+                        session_ref=session_ref,
+                        pinned=False,
+                        source_authority=item.get("source_authority"),
+                        actor=actor,
+                    )
+                    mid = int(saved["id"])
+                    idx_to_id[idx] = mid
+                    if saved.get("deduplicated"):
+                        deduplicated_ids.append(mid)
+                    else:
+                        created_ids.append(mid)
+                except Exception as exc:
+                    rejected.append({"index": idx, "error": type(exc).__name__, "message": str(exc)})
+
+            for rel in relations_in:
+                if not isinstance(rel, dict):
+                    continue
+                raw_src, raw_dst = rel.get("source_id"), rel.get("target_id")
+                src_id = raw_src if (type(raw_src) is int and raw_src > 0) else None
+                dst_id = raw_dst if (type(raw_dst) is int and raw_dst > 0) else None
+                if src_id is None and type(rel.get("source_idx")) is int:
+                    src_id = idx_to_id.get(rel["source_idx"])
+                if dst_id is None and type(rel.get("target_idx")) is int:
+                    dst_id = idx_to_id.get(rel["target_idx"])
+                rel_type = str(rel.get("relation_type") or "related").strip()
+                if rel_type not in RELATION_TYPES:
+                    rel_type = "related"
+                if type(src_id) is int and type(dst_id) is int and src_id != dst_id:
+                    src_mem = self.store.get_memory(src_id)
+                    dst_mem = self.store.get_memory(dst_id)
+                    if src_mem is None or dst_mem is None:
+                        continue
+                    if not (_scope_ok(src_mem["scope"]) and _scope_ok(dst_mem["scope"])):
+                        continue
+                    try:
+                        self.relations.add_relation(src_id, dst_id, rel_type, weight=float(rel.get("weight", 1.0)))
+                        relations_added += 1
+                    except Exception:
+                        pass
+
+            now = utc_now()
+            all_memories_failed = bool(memories_in) and not created_ids and not deduplicated_ids
+            if allowed_consolidate_ids and not all_memories_failed:
+                ph = ",".join("?" for _ in allowed_consolidate_ids)
+                cur = conn.execute(
+                    f"UPDATE inbox_events SET status='consolidated', claim_token=NULL, updated_at=? WHERE id IN ({ph})",
+                    [now, *allowed_consolidate_ids],
+                )
+                marked_consolidated = int(cur.rowcount or 0)
+            if allowed_skip_ids:
+                ph = ",".join("?" for _ in allowed_skip_ids)
+                cur = conn.execute(
+                    f"UPDATE inbox_events SET status='skipped', claim_token=NULL, updated_at=? WHERE id IN ({ph})",
+                    [now, *allowed_skip_ids],
+                )
+                marked_skipped = int(cur.rowcount or 0)
+            g_rev = self.store.global_revision()
 
         return {
             "created_ids": created_ids,
@@ -407,7 +487,7 @@ class InboxService:
             "relations_added": relations_added,
             "inbox_consolidated": marked_consolidated,
             "inbox_skipped": marked_skipped,
-            "global_revision": self.store.global_revision(),
+            "global_revision": g_rev,
         }
 
 

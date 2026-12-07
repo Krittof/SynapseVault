@@ -97,39 +97,40 @@ def load_governance(store: MemoryStore) -> dict[str, Any]:
 def save_governance(store: MemoryStore, updates: dict[str, Any], *, replace: bool = False) -> dict[str, Any]:
     if not isinstance(updates, dict):
         raise ValueError("governance updates must be a JSON object")
-    current = default_governance_policy() if replace else load_governance(store)
-    merged = dict(current)
-    for k in ("auto_inject", "default_client_included", "default_machine_included"):
-        if k in updates:
-            merged[k] = updates[k]
-    for bucket in ("clients", "machines", "scopes", "topics"):
-        if bucket in updates and isinstance(updates[bucket], dict):
+    with store.db.write():
+        current = default_governance_policy() if replace else load_governance(store)
+        merged = dict(current)
+        for k in ("auto_inject", "default_client_included", "default_machine_included"):
+            if k in updates:
+                merged[k] = updates[k]
+        for bucket in ("clients", "machines", "scopes", "topics"):
+            if bucket in updates and isinstance(updates[bucket], dict):
+                if replace:
+                    merged[bucket] = updates[bucket]
+                else:
+                    bmap = dict(current.get(bucket) or {})
+                    for name, rule in updates[bucket].items():
+                        if rule is None:
+                            bmap.pop(name, None)
+                        elif isinstance(rule, dict):
+                            existing = dict(bmap.get(name) or {"included": True, "auto_consolidate": True, "note": ""})
+                            existing.update(rule)
+                            bmap[name] = existing
+                    merged[bucket] = bmap
+        if "recall_budget" in updates and isinstance(updates["recall_budget"], dict):
             if replace:
-                merged[bucket] = updates[bucket]
+                merged["recall_budget"] = normalize_recall_budget(updates["recall_budget"])
             else:
-                bmap = dict(current.get(bucket) or {})
-                for name, rule in updates[bucket].items():
-                    if rule is None:
-                        bmap.pop(name, None)
-                    elif isinstance(rule, dict):
-                        existing = dict(bmap.get(name) or {"included": True, "auto_consolidate": True, "note": ""})
-                        existing.update(rule)
-                        bmap[name] = existing
-                merged[bucket] = bmap
-    if "recall_budget" in updates and isinstance(updates["recall_budget"], dict):
-        if replace:
-            merged["recall_budget"] = normalize_recall_budget(updates["recall_budget"])
-        else:
-            merged["recall_budget"] = merge_recall_budget(current.get("recall_budget") or {}, updates["recall_budget"])
-    normalized = normalize_recall_budget(merged["recall_budget"])
-    merged["recall_budget"] = normalized
-    normalized_pol = normalize_governance_policy(merged)
-    store.set_meta_value(
-        GOVERNANCE_META_KEY,
-        json.dumps(normalized_pol, ensure_ascii=False, separators=(",", ":")),
-        bump_revision=True,
-    )
-    return normalized_pol
+                merged["recall_budget"] = merge_recall_budget(current.get("recall_budget") or {}, updates["recall_budget"])
+        normalized = normalize_recall_budget(merged["recall_budget"])
+        merged["recall_budget"] = normalized
+        normalized_pol = normalize_governance_policy(merged)
+        store.set_meta_value(
+            GOVERNANCE_META_KEY,
+            json.dumps(normalized_pol, ensure_ascii=False, separators=(",", ":")),
+            bump_revision=True,
+        )
+        return normalized_pol
 
 
 def is_machine_included(policy: dict[str, Any], machine: str | None) -> bool:

@@ -297,6 +297,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
               onClick: async () => {
                 try {
                   await state.api.request('POST', `/v1/memories/${m.id}/${m.suppressed ? 'restore' : 'suppress'}`, {});
+                  if (!m.suppressed && !incSup.checked) selectedIds.delete(m.id);
                   await refreshStatus();
                   await reloadAll();
                 } catch (e) { showToast(friendlyError(e)); }
@@ -311,6 +312,7 @@ export async function renderMemoriesView(root, { refreshStatus }) {
                 if (!confirm(t('memories.forgetConfirm').replace('{id}', String(m.id)))) return;
                 try {
                   await state.api.request('POST', `/v1/memories/${m.id}/forget`, { reason: 'webui' });
+                  selectedIds.delete(m.id);
                   await refreshStatus();
                   await reloadAll();
                 } catch (e) { showToast(friendlyError(e)); }

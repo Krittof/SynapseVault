@@ -77,6 +77,9 @@ def apply_reflection_plan(
                 skipped.append({"winner_id": wid, "reason": "scope_forbidden"})
                 continue
             for did in dids:
+                if did in winner_ids:
+                    skipped.append({"id": did, "reason": "is_merge_winner"})
+                    continue
                 drow = conn.execute("SELECT * FROM memories WHERE id=? AND status='active'", (did,)).fetchone()
                 if drow is None or int(drow["suppressed"] or 0):
                     continue
@@ -185,6 +188,7 @@ def apply_reflection_plan(
                 str(trow["kind"]) != "transient"
                 or bool(trow["pinned"])
                 or str(trow["source_authority"]) == "human_verified"
+                or int(trow["hit_count"] or 0) > 0
             ):
                 skipped.append({"id": tid, "reason": "not_eligible_stale_transient"})
                 continue

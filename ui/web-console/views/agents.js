@@ -154,15 +154,21 @@ export async function renderAgentsView(root, { refreshStatus }) {
     rootsAcc.classList.toggle('open', showRootsPanel);
   };
 
+  let loadSeq = 0;
+  let agentActionBusy = false;
+  const computeAllowDshHost = (ag, ui) => (ag.id === 'dsh' ? (ui.role === 'contributor' && ui.connectMode !== 'mcp') : Boolean(ag.allowDshHost));
+
   const loadAgents = async () => {
-    listWrap.innerHTML = '';
-    summaryPills.innerHTML = '';
+    const mySeq = ++loadSeq;
     try {
       const [govRes, tokRes, targetsRes] = await Promise.all([
         state.api.request('GET', '/v1/governance'),
         state.api.request('GET', '/v1/tokens'),
         state.api.request('GET', '/v1/agents/install-target?agent=all').catch(() => ({ targets: {} })),
       ]);
+      if (mySeq !== loadSeq || !listWrap.isConnected) return;
+      listWrap.innerHTML = '';
+      summaryPills.innerHTML = '';
       const installTargets = (targetsRes && targetsRes.targets) || {};
       const polClients = (govRes.policy && govRes.policy.clients) || {};
       const allTokens = tokRes.tokens || [];
@@ -251,14 +257,16 @@ export async function renderAgentsView(root, { refreshStatus }) {
         else pendingCnt += 1;
 
         const connectOrUpdate = async () => {
+          if (agentActionBusy) return;
           const chosen = ui.allScopes ? ['*'] : Array.from(ui.selectedScopes);
           if (!chosen.length) {
             showToast(zh ? '请至少勾选一个工作区或个人通用记忆' : 'Select at least one workspace');
             return;
           }
+          agentActionBusy = true;
           try {
             await setIncluded(ag.clients, true);
-            const allowHost = ag.id === 'dsh' ? ui.connectMode !== 'mcp' : ag.allowDshHost;
+            const allowHost = computeAllowDshHost(ag, ui);
             const issued = await state.api.request('POST', '/v1/tokens', {
               role: ui.role, client_name: ag.clients[0], machine: 'local',
               allowed_scopes: chosen, allow_dsh_host: allowHost,
@@ -275,6 +283,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
             await refreshStatus();
             await loadAgents();
           } catch (e) { showToast(friendlyError(e)); }
+          finally { agentActionBusy = false; }
         };
 
         const importAgentHist = async (keys) => {
@@ -334,9 +343,11 @@ export async function renderAgentsView(root, { refreshStatus }) {
 
         let curWrittenState = isWrittenOnDisk;
         const disconnectAgent = async () => {
+          if (agentActionBusy) return;
           if (isVerifiedLive && !confirm(zh ? `确定断开 ${ag.label} 并撤销其全部活跃密钥？断开后将恢复为「未接入」状态。` : `Disconnect ${ag.label} and revoke all active tokens?`)) {
             return;
           }
+          agentActionBusy = true;
           try {
             for (const tk of activeToks) {
               await state.api.request('POST', `/v1/tokens/${encodeURIComponent(tk.token_id)}/revoke`, {});
@@ -353,9 +364,12 @@ export async function renderAgentsView(root, { refreshStatus }) {
             await refreshStatus();
             await loadAgents();
           } catch (e) { showToast(friendlyError(e)); }
+          finally { agentActionBusy = false; }
         };
 
         const reissueToken = async (revokePending) => {
+          if (agentActionBusy) return;
+          agentActionBusy = true;
           try {
             if (revokePending) {
               for (const tk of activeToks) {
@@ -363,7 +377,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
               }
             }
             const scopes = ui.allScopes ? ['*'] : Array.from(ui.selectedScopes);
-            const allowDshHost = ag.id === 'dsh' && ui.role === 'contributor' && ui.connectMode !== 'mcp';
+            const allowDshHost = computeAllowDshHost(ag, ui);
             const issued = await state.api.request('POST', '/v1/tokens', {
               role: ui.role, client_name: ag.clients[0], machine: 'local',
               allowed_scopes: scopes.length ? scopes : ['personal'], allow_dsh_host: allowDshHost,
@@ -377,6 +391,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
             await refreshStatus();
             await loadAgents();
           } catch (e) { showToast(friendlyError(e)); }
+          finally { agentActionBusy = false; }
         };
 
         const { settingsAcc, configAcc } = buildAgentSettingsAndConfig({

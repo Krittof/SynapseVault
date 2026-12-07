@@ -424,6 +424,8 @@ def install_agent_config(
                 except OSError:
                     pass
                 raise
+        elif ag == "cursor" and eff_mode == "mcp":
+            companion_out = _remove_cursor_hooks(target, dry_run=False)
         res = {
             "dry_run": False,
             "installed": True,
@@ -450,6 +452,13 @@ def install_agent_config(
             )
         )
     return res
+
+
+def _remove_cursor_hooks(target: Path, *, dry_run: bool) -> dict[str, Any]:
+    return remove_cursor_companion_hooks(
+        target, dry_run=dry_run, is_link_or_junction=_is_link_or_junction,
+        safe_is_file=_safe_is_file, read_utf8=_read_config_utf8, atomic_write=_atomic_write_with_backup,
+    )
 
 
 def uninstall_agent_config(
@@ -492,18 +501,7 @@ def uninstall_agent_config(
         if primary_removed and not dry_run:
             backup_path = _atomic_write_with_backup(target, updated)
 
-    hook_un = (
-        remove_cursor_companion_hooks(
-            target,
-            dry_run=dry_run,
-            is_link_or_junction=_is_link_or_junction,
-            safe_is_file=_safe_is_file,
-            read_utf8=_read_config_utf8,
-            atomic_write=_atomic_write_with_backup,
-        )
-        if ag == "cursor"
-        else {}
-    )
+    hook_un = _remove_cursor_hooks(target, dry_run=dry_run) if ag == "cursor" else {}
     removed_any = primary_removed or bool(hook_un.get("companion_hooks_removed"))
     res: dict[str, Any] = {
         "dry_run": dry_run,

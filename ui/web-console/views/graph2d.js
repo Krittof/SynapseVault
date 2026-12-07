@@ -6,8 +6,9 @@
  * - Interactive Module Capsule Bar (hover to preview, click to lock-focus) + Rich Inspector
  *   with clickable neighbor jump list and live keyword filter.
  */
-import { copyText, el, friendlyError, helpIcon, state, t } from '../lib/api.js';
+import { copyText, el, helpIcon, state, t } from '../lib/api.js';
 import { getModuleColor, getModuleKey, hitTestNode, renderGraphFrame } from '../lib/graph_engine.js';
+import { applyGraphFilter, buildModuleStats, createGraphLoader, syncPresetAxesHelper } from '../lib/graph2d_loader.js';
 
 function authText(auth, zh) {
   const m = zh
@@ -319,90 +320,34 @@ export async function renderGraph2dView(root) {
   });
 
   const rebuildModuleStats = () => {
-    const counts = new Map();
-    const mountedMap = new Map();
-    const labelsMap = new Map();
-    for (const n of graphData.nodes) {
-      const k = getModuleKey(n, view.groupBy);
-      counts.set(k, (counts.get(k) || 0) + 1);
-      if (n.mounted === false) mountedMap.set(k, false);
-      else if (!mountedMap.has(k)) mountedMap.set(k, true);
-      if (view.groupBy === 'scope' && n.scope_display_name && !labelsMap.has(k)) {
-        labelsMap.set(k, n.scope_display_name);
-      }
-    }
-    graphData.modCounts = counts;
-    graphData.modMounted = mountedMap;
-    graphData.modLabels = labelsMap;
-    if (view.lockedModule && !counts.has(view.lockedModule)) view.lockedModule = null;
+    buildModuleStats(graphData, view);
     renderCapsules();
   };
 
   const syncPresetAxes = () => {
-    const p = graphData.presets.find((x) => x.id === presetSel.value) || graphData.presets[0] || null;
-    view.preset = p;
-    const catById = new Map((graphData.catalog || []).map((c) => [c.id, c]));
-    view.axisLabels = {
-      x: (p && catById.get(p.x_axis)?.short_label) || 'PC1',
-      y: (p && catById.get(p.y_axis)?.short_label) || 'PC2',
-      z: (p && catById.get(p.z_axis)?.short_label) || 'PC3',
-    };
-    statusLine.innerHTML = '';
-    statusLine.append(
-      el('span', { text: zh ? `模式：${view.mode === '3d' ? '3D 星图' : '2D 平面'}` : `Mode: ${view.mode.toUpperCase()}` }),
-      el('span', { text: `| X=${view.axisLabels.x} · Y=${view.axisLabels.y}${view.mode === '3d' ? ` · Z=${view.axisLabels.z}` : ''}` }),
-      el('span', { text: zh ? '| 实线=关系边（红=冲突/蓝=升格/黄=取代） · 虚线=语义近邻' : '| Solid=relation (red=conflict) · Dashed=semantic' }),
-    );
+    syncPresetAxesHelper(graphData, view, presetSel, statusLine, zh);
   };
 
   const applyFilter = () => {
-    const q = filterIn.value.trim().toLowerCase();
-    if (!q) {
-      view.matchedIds = null;
-    } else {
-      const m = new Set();
-      for (const n of graphData.nodes) {
-        const hay = `#${n.id} ${n.scope} ${n.topic} ${n.content} ${(n.search_terms || []).join(' ')}`.toLowerCase();
-        if (hay.includes(q)) m.add(n.id);
-      }
-      view.matchedIds = m;
-    }
-    view.hoveredId = null;
-    tooltip.classList.add('hidden');
+    applyGraphFilter(graphData, view, filterIn, tooltip);
   };
 
-  const loadGraph = async () => {
-    try {
-      const qs = `?limit=350&include_suppressed=${view.includeSuppressed ? 'true' : 'false'}`;
-      const data = await state.api.request('GET', `/v1/graph${qs}`);
-      const nodes = data.points || [];
-      const edges = [...(data.edges || []), ...(data.semantic_edges || [])];
-      graphData = {
-        nodes,
-        edges,
-        byId: new Map(nodes.map((n) => [n.id, n])),
-        presets: data.presets || [],
-        catalog: data.catalog || [],
-        modCounts: new Map(),
-        modMounted: new Map(),
-      };
-      if (!presetSel.options.length && graphData.presets.length) {
-        for (const p of graphData.presets) {
-          const enLbl = String(p.id || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-          presetSel.appendChild(el('option', { value: p.id, text: zh ? `${p.label} (${p.description})` : enLbl }));
-        }
-      }
-      if (view.selectedId !== null && !graphData.byId.has(view.selectedId)) view.selectedId = null;
+  const loadGraph = createGraphLoader({
+    view,
+    getGraphData: () => graphData,
+    setGraphData: (next) => { graphData = next; },
+    presetSel,
+    inspector,
+    canvas,
+    zh,
+    onLoaded: () => {
       syncPresetAxes();
       rebuildModuleStats();
       applyFilter();
       renderInspector();
       draw();
-    } catch (e) {
-      inspector.innerHTML = '';
-      inspector.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
-    }
-  };
+    },
+  });
 
   btn2d.addEventListener('click', () => {
     view.mode = '2d';

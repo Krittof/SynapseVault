@@ -107,6 +107,7 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             trace_machine=tok.machine,
             trace_channel=str(body.get("trace_channel") or "recall_packet"),
             session_id=str(body.get("session_id") or "").strip() or None,
+            respect_auto_inject=str(body.get("trace_channel") or "").startswith("hook_inject"),
         )
         return 200, {"ok": True, "data": res}
 
@@ -179,8 +180,18 @@ def handle_core_route(ctx: RequestContext) -> RouteResult:
             raise NotFoundError(f"Recall trace '{tid}' not found")
         if tok.role != "admin":
             tr_sc = str(trace.get("scope") or "")
-            if not tr_sc or tr_sc == "*" or not tok.scope_allowed(tr_sc):
-                tokens.authorize(tok, "traces", scope=tr_sc if (tr_sc and tr_sc != "*") else "personal")
+            if not tr_sc or tr_sc == "*":
+                if "*" not in tok.allowed_scopes:
+                    from ..core.auth import AuthError
+
+                    raise AuthError(403, "scope_forbidden", "Wildcard trace requires '*' scope permission")
+            elif not tok.scope_allowed(tr_sc):
+                tokens.authorize(tok, "traces", scope=tr_sc)
+            trace = s.traces.filter_trace_items(
+                trace,
+                allowed_scopes=tok.allowed_scopes,
+                bound_machine=bound_machine,
+            )
         return 200, {"ok": True, "data": trace}
 
     if path == "/v1/memories" and method == "GET":

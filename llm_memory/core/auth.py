@@ -346,3 +346,29 @@ class TokenManager:
         plaintext = issued.pop("token")
         save_protected_text(path, plaintext)
         return plaintext, issued
+
+
+def authenticate_direct_client(
+    store: MemoryStore,
+    token: str | None,
+) -> tuple[TokenRecord, str | None]:
+    """Authenticate an offline Direct-DB caller and enforce Agent Mount Manager state.
+
+    Returns `(token_record, bound_machine)` where `bound_machine` is `None` for admins.
+    """
+    from .governance import is_record_included, load_governance
+
+    tok = TokenManager(store).authenticate(token)
+    if tok.role != "admin":
+        if not is_record_included(
+            load_governance(store),
+            source_client=tok.client_name,
+            machine=tok.machine,
+        ):
+            raise AuthError(
+                403,
+                "client_unmounted",
+                f"Agent '{tok.client_name}' is currently unmounted. Re-enable it in the Agent Mount Manager.",
+            )
+    bound_machine = None if tok.role == "admin" else tok.machine
+    return tok, bound_machine

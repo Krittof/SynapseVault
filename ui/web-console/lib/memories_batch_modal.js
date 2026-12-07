@@ -68,11 +68,16 @@ export function openBatchModal({ zh, selectedIds, activeScope, kindFilter, authF
       }));
       previewBox.appendChild(el('pre', { className: 'code', style: 'max-height:180px;overflow:auto;', text: JSON.stringify(r.preview, null, 2) }));
       if (r.matched_count > 0) {
+        let execBusy = false;
         previewBox.appendChild(el('button', {
           type: 'button',
           className: req.action === 'forget' ? 'btn btn-danger' : 'btn btn-primary',
           text: zh ? `确认执行（影响 ${r.matched_count} 条，可按批次号回滚）` : `Confirm Execute (${r.matched_count} items)`,
-          onClick: async () => {
+          onClick: async (clickEv) => {
+            if (execBusy) return;
+            const btn = clickEv.currentTarget;
+            execBusy = true;
+            if (btn) btn.disabled = true;
             try {
               const ex = await state.api.request('POST', '/v1/memories/batch', { ...req, dry_run: false, confirm_token: r.confirm_token });
               closeDialog();
@@ -81,27 +86,48 @@ export function openBatchModal({ zh, selectedIds, activeScope, kindFilter, authF
               showToast(zh ? `批量完成：影响 ${ex.affected} 条${errNote}（批次 ${ex.batch_id}）` : `Batch done: ${ex.affected} affected${errNote} (${ex.batch_id})`);
               await refreshStatus();
               await onDone();
-            } catch (e) { showToast(friendlyError(e)); }
+            } catch (e) {
+              showToast(friendlyError(e));
+              execBusy = false;
+              if (btn) btn.disabled = false;
+            }
           },
         }));
       }
     } catch (e) { previewBox.appendChild(el('p', { className: 'err', text: friendlyError(e) })); }
   };
 
+  const fScope = el('label', { className: 'field' }, [zh ? '目标作用域 (move_scope)' : 'Target Scope', pTargetSc]);
+  const fKind = el('label', { className: 'field' }, [zh ? '新类型 (reclassify)' : 'New Kind', pKind]);
+  const fAuth = el('label', { className: 'field' }, [zh ? '新权威度 (reclassify)' : 'New Authority', pAuth]);
+  const fFind = el('label', { className: 'field' }, [zh ? '查找文本 (replace)' : 'Find Text', pFind]);
+  const fRepl = el('label', { className: 'field' }, [zh ? '替换为 (replace)' : 'Replace With', pRepl]);
+  const fTopic = el('label', { className: 'field' }, [zh ? '新主题 (reclassify)' : 'New Topic', pTopic]);
+  const fWin = el('label', { className: 'field' }, [zh ? '胜出 ID (supersede)' : 'Winner ID', pWin]);
+  const fRegex = el('label', { className: 'row muted', style: 'margin:4px 0;' }, [pRegex, zh ? '使用正则替换 (regex)' : 'Use Regex (replace)']);
+
+  const syncActionFields = () => {
+    const a = actSel.value;
+    fScope.classList.toggle('hidden', a !== 'move_scope');
+    fKind.classList.toggle('hidden', a !== 'reclassify');
+    fAuth.classList.toggle('hidden', a !== 'reclassify');
+    fTopic.classList.toggle('hidden', a !== 'reclassify');
+    fFind.classList.toggle('hidden', a !== 'replace');
+    fRepl.classList.toggle('hidden', a !== 'replace');
+    fRegex.classList.toggle('hidden', a !== 'replace');
+    fWin.classList.toggle('hidden', a !== 'supersede');
+  };
+  actSel.addEventListener('change', syncActionFields);
+  syncActionFields();
+
   openDialog(zh ? '🛠 大规模批量纠错（两阶段预览确认）' : '🛠 Bulk Remediation (Two-Phase Dry-Run)', [
     idsNote,
     el('div', { className: 'grid-2' }, [
       el('label', { className: 'field' }, [zh ? '批量操作' : 'Action', actSel]),
       el('label', { className: 'field' }, [zh ? '关键词过滤' : 'Keyword Filter', kwIn]),
-      el('label', { className: 'field' }, [zh ? '目标作用域 (move_scope)' : 'Target Scope', pTargetSc]),
-      el('label', { className: 'field' }, [zh ? '新类型 (reclassify)' : 'New Kind', pKind]),
-      el('label', { className: 'field' }, [zh ? '新权威度 (reclassify)' : 'New Authority', pAuth]),
-      el('label', { className: 'field' }, [zh ? '查找文本 (replace)' : 'Find Text', pFind]),
-      el('label', { className: 'field' }, [zh ? '替换为 (replace)' : 'Replace With', pRepl]),
-      el('label', { className: 'field' }, [zh ? '新主题 (reclassify)' : 'New Topic', pTopic]),
-      el('label', { className: 'field' }, [zh ? '胜出 ID (supersede)' : 'Winner ID', pWin]),
+      fScope, fKind, fAuth, fFind, fRepl, fTopic, fWin,
     ]),
-    el('label', { className: 'row muted', style: 'margin:4px 0;' }, [pRegex, zh ? '使用正则替换 (regex)' : 'Use Regex (replace)']),
+    fRegex,
     el('div', { className: 'row', style: 'margin:8px 0;' }, [
       el('button', { type: 'button', className: 'btn btn-primary', text: zh ? '第 1 步：Dry-Run 预览影响' : 'Step 1: Dry-Run Preview', onClick: runPreview }),
       el('button', { type: 'button', className: 'btn', text: t('common.cancel'), onClick: closeDialog }),

@@ -210,9 +210,11 @@ def decide_conflict(
             rev = store.db.bump_revision(conn)
             return {"relation_id": relation_id, "decision": "keep_both", "winner_id": None, "loser_id": None, "global_revision": rev}
         if dec == "reject_both":
+            if str(srow["kind"]) == "persona" or str(trow["kind"]) == "persona":
+                raise ValueError("Cannot reject_both when an endpoint is a persona memory")
             rev = store.db.bump_revision(conn)
             conn.execute(
-                "UPDATE memories SET suppressed=1, updated_rev=?, updated_at=? WHERE id IN (?, ?)",
+                "UPDATE memories SET suppressed=1, suppressed_revision=suppressed_revision+1, updated_rev=?, updated_at=? WHERE id IN (?, ?)",
                 (rev, now, sid, tid),
             )
             for row in (srow, trow):
@@ -221,10 +223,13 @@ def decide_conflict(
                     "VALUES(?, ?, 'conflict_reject_both', ?, ?, ?, ?)",
                     (int(row["id"]), int(row["version"]), row["content"], row["search_terms"], clean_actor, now),
                 )
-            return {
+            reject_result = {
                 "relation_id": relation_id, "decision": "reject_both",
                 "winner_id": None, "loser_id": None, "suppressed_ids": [sid, tid], "global_revision": rev,
             }
+            store.vectors.evict_memory(sid)
+            store.vectors.evict_memory(tid)
+            return reject_result
 
         src_d, dst_d = dict(srow), dict(trow)
         def_win, def_lose, _ = pick_default_conflict_winner(src_d, dst_d)

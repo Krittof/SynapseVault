@@ -17,7 +17,7 @@ import urllib.parse
 
 from .. import __version__
 from ..core.platform_paths import DEFAULT_HOST, DEFAULT_PORT, default_db_path, default_token_path, load_protected_text, resolve_data_dir
-from .http_client import MemoryHttpClient
+from .http_client import HttpClientError, MemoryHttpClient
 
 MAX_LINE = 4 * 1024 * 1024
 
@@ -36,11 +36,7 @@ class DaemonMCPBackend:
         self._closed = False
         self._handshake_probe: MemoryHttpClient | None = None
         self.data_dir = data_dir
-        self._direct_store: Any = None
-        self._direct_retriever: Any = None
-        self._direct_relations: Any = None
-        self._direct_inbox: Any = None
-        self._direct_prog: Any = None
+        self._direct_svc: Any = None
 
     def notify_initialized(self) -> None:
         """Fire-and-forget authenticated /v1/status handshake on MCP initialize so the daemon marks this token Live."""
@@ -88,87 +84,121 @@ class DaemonMCPBackend:
             except Exception:
                 pass
         self.client.close()
-        if self._direct_retriever is not None:
-            try:
-                self._direct_retriever.close()
-            except Exception:
-                pass
+        if self._direct_svc is not None:
+            self._direct_svc.close()
+            self._direct_svc = None
 
     def _ensure_direct(self) -> bool:
-        if self._direct_store is not None:
+        if self._direct_svc is not None:
             return True
         db_path = default_db_path(resolve_data_dir(self.data_dir))
         if not db_path.is_file():
             return False
-        from ..core.db import DatabaseManager
-        from ..core.inbox import InboxService
-        from ..core.progressive import ProgressiveDisclosureService
-        from ..core.relations import RelationsService
-        from ..core.retrieval import AdaptiveRetriever
-        from ..core.store import MemoryStore
+        from ..core.direct_services import create_direct_services
 
-        store = MemoryStore(DatabaseManager(db_path))
-        rels = RelationsService(store)
-        ret = AdaptiveRetriever(store, relations=rels)
-        self._direct_store = store
-        self._direct_relations = rels
-        self._direct_retriever = ret
-        self._direct_inbox = InboxService(store, rels)
-        self._direct_prog = ProgressiveDisclosureService(store, ret, rels)
+        self._direct_svc = create_direct_services(db_path)
         return True
 
     def _call_direct(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not self._ensure_direct():
             raise ConnectionError("SynapseVault daemon is unreachable and no local SQLite vault was found")
-        st = self._direct_store
+        from ..core.auth import TokenManager, authenticate_direct_client
+        from ..core.governance import active_blocked_terms
+        from ..core.policy import assert_content_safe
+
+        svc = self._direct_svc
+        st = svc.store
+        tok, bound_machine = authenticate_direct_client(st, self._token)
+        tokens = TokenManager(st)
+        eff_scopes = None if (tok.role == "admin" and "*" in tok.allowed_scopes) else tok.allowed_scopes
+
         if name == "memory_status":
+            tokens.authorize(tok, "status")
             out = st.meta()
             out.update({"version": __version__, "offline_direct_db": True})
             return out
         if name == "memory_search":
-            res = self._direct_retriever.search(
+            req_scope = str(args.get("scope") or "personal")
+            tokens.authorize(tok, "search", scope=None if req_scope == "*" else req_scope)
+            res = svc.retriever.search(
                 str(args.get("query") or ""),
-                scope=args.get("scope", "personal"),
+                scope=req_scope,
                 limit=int(args.get("limit", 5)),
                 include_personal=bool(args.get("include_personal", True)),
+                allowed_scopes=eff_scopes,
+                bound_machine=bound_machine,
+                record_trace=True,
+                trace_client=tok.client_name,
+                trace_machine=tok.machine,
+                trace_channel="mcp_offline",
             )
             res["offline_direct_db"] = True
             return res
         if name == "memory_index":
-            res = self._direct_prog.index(
+            req_scope = str(args.get("scope") or "personal")
+            tokens.authorize(tok, "search", scope=None if req_scope == "*" else req_scope)
+            res = svc.progressive.search_index(
                 str(args.get("query") or ""),
-                scope=args.get("scope", "personal"),
+                scope=req_scope,
                 limit=int(args.get("limit", 12)),
                 include_personal=bool(args.get("include_personal", True)),
+                allowed_scopes=eff_scopes,
+                bound_machine=bound_machine,
+                trace_client=tok.client_name,
+                trace_machine=tok.machine,
             )
             res["offline_direct_db"] = True
             return res
         if name == "memory_timeline":
-            return self._direct_prog.timeline(int(args["memory_id"]), window=int(args.get("window", 3)))
+            tokens.authorize(tok, "get")
+            return svc.progressive.get_timeline(
+                int(args["memory_id"]),
+                window=int(args.get("window", 3)),
+                allowed_scopes=eff_scopes,
+                bound_machine=bound_machine,
+            )
         if name == "memory_get":
-            return self._direct_prog.details(list(args.get("ids") or []))
+            tokens.authorize(tok, "get")
+            mids = args.get("memory_ids") if args.get("memory_ids") is not None else args.get("ids")
+            return svc.progressive.get_details(
+                list(mids or []),
+                include_revisions=bool(args.get("include_revisions", False)),
+                allowed_scopes=eff_scopes,
+                bound_machine=bound_machine,
+            )
         if name == "memory_capture":
-            return self._direct_inbox.enqueue(
-                str(args.get("content") or ""),
-                scope=str(args.get("scope") or "personal"),
-                source_client=str(args.get("source_client") or "mcp-offline"),
-                machine=str(args.get("machine") or "local"),
+            req_scope = str(args.get("scope") or "personal")
+            req_machine = str(args.get("machine") or tok.machine)
+            tokens.authorize(tok, "capture", scope=req_scope, machine=req_machine)
+            content = str(args.get("content") or "")
+            assert_content_safe(content, blocked_terms=active_blocked_terms(st))
+            eff_client = str(args.get("source_client") or tok.client_name) if tok.role == "admin" else tok.client_name
+            eff_machine = req_machine if tok.role == "admin" else tok.machine
+            return svc.inbox.enqueue(
+                content,
+                scope=req_scope,
+                source_client=eff_client,
+                machine=eff_machine,
             )
         if name == "memory_module" and str(args.get("action") or "list").strip().lower() == "list":
-            from ..core.modules import list_modules
+            tokens.authorize(tok, "modules")
+            from ..core.modules import list_memory_modules
 
-            return list_modules(st)
+            return list_memory_modules(st, allowed_scopes=eff_scopes, bound_machine=bound_machine)
         raise ConnectionError(f"Daemon offline; tool '{name}' requires the local daemon to be running")
 
     def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         try:
             return self._call_http(name, args)
-        except Exception as exc:
-            msg = str(exc).lower()
-            is_conn = isinstance(exc, (ConnectionError, TimeoutError, OSError)) or any(
-                k in msg for k in ("connection refused", "10061", "timed out", "urlopen error", "failed to establish")
-            )
-            if is_conn and name in ("memory_search", "memory_status", "memory_capture", "memory_index", "memory_timeline", "memory_get", "memory_module"):
+        except HttpClientError:
+            raise
+        except TimeoutError:
+            # Never replay non-idempotent capture offline after an ambiguous HTTP timeout.
+            if name in ("memory_search", "memory_status", "memory_index", "memory_timeline", "memory_get", "memory_module"):
+                return self._call_direct(name, args)
+            raise
+        except (ConnectionError, OSError):
+            if name in ("memory_search", "memory_status", "memory_capture", "memory_index", "memory_timeline", "memory_get", "memory_module"):
                 return self._call_direct(name, args)
             raise
 
@@ -341,8 +371,11 @@ def main(argv: list[str] | None = None) -> int:
             token = load_protected_text(Path(tf)) or ""
         else:
             token = (load_protected_text(default_token_path(resolve_data_dir(data_dir))) or "").strip()
-    if not token and not default_db_path(resolve_data_dir(data_dir)).is_file():
-        sys.stderr.write("Missing LLM_MEMORY_TOKEN or --token-file\n")
+    if not token:
+        sys.stderr.write(
+            "Missing LLM_MEMORY_TOKEN or --token-file (required for daemon and authenticated Direct-DB offline fallback).\n"
+            "Run `python -m llm_memory.clients.cli token bootstrap` or pass --token-file.\n"
+        )
         return 1
 
     backend = DaemonMCPBackend(origin, token, data_dir=data_dir)

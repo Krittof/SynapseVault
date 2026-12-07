@@ -147,7 +147,10 @@ class TestAntigravityPlugin(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            # 1. Seed standard memory_v2.sqlite3 with NO daemon running
+            # 1. Seed standard memory_v2.sqlite3 with NO daemon running + real scoped token
+            from llm_memory.core.auth import AuthError, TokenManager
+            from llm_memory.core.platform_paths import default_token_path, save_protected_text
+
             db_path = default_db_path(base)
             store = MemoryStore(DatabaseManager(db_path))
             store.add_memory(
@@ -155,8 +158,15 @@ class TestAntigravityPlugin(unittest.TestCase):
                 scope="personal",
                 search_terms=["offline", "sqlite", "direct"],
             )
+            issued = TokenManager(store).issue_token(
+                role="contributor",
+                client_name="antigravity-offline",
+                machine="local",
+                allowed_scopes=["personal", "project:*"],
+            )
+            save_protected_text(default_token_path(base), issued["token"])
 
-            # 2. hook-inject against unreachable port -> falls back directly to SQLite
+            # 2. hook-inject against unreachable port -> authenticated offline SQLite fallback
             env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), "PLUGIN_DATA": str(base / "pd")}
             proc = subprocess.run(
                 [
@@ -177,19 +187,57 @@ class TestAntigravityPlugin(unittest.TestCase):
             self.assertEqual(len(out.get("injectSteps") or []), 1)
             self.assertIn("Offline direct SQLite recall", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 3. MCP backend against unreachable port -> direct SQLite search/status/capture
-            backend = DaemonMCPBackend("http://127.0.0.1:1", "lm2_dummy", timeout_s=0.3, data_dir=str(base))
+            # 2b. hook-inject with invalid token -> fail-closed {}
+            proc_bad = subprocess.run(
+                [
+                    sys.executable, "-m", "llm_memory.clients.cli",
+                    "--data-dir", str(base),
+                    "hook-inject", "--origin", "http://127.0.0.1:1",
+                    "--format", "antigravity-json",
+                ],
+                input=json.dumps({
+                    "conversationId": "conv-offline-bad",
+                    "lastUserInput": "Does offline sqlite direct recall work?",
+                    "workspacePaths": [str(base)],
+                }),
+                text=True, capture_output=True, encoding="utf-8",
+                env={**env, "LLM_MEMORY_TOKEN": "lm2_invalid_token_12345678901234567890"},
+                timeout=10,
+            )
+            self.assertEqual(proc_bad.returncode, 0, proc_bad.stderr)
+            self.assertEqual(json.loads(proc_bad.stdout.strip()), {})
+
+            # 3. MCP backend against unreachable port -> authenticated direct SQLite search/index/timeline/get/module/capture
+            backend = DaemonMCPBackend("http://127.0.0.1:1", issued["token"], timeout_s=0.3, data_dir=str(base))
             try:
                 st = backend.call("memory_status", {})
                 self.assertTrue(st.get("offline_direct_db"))
                 sr = backend.call("memory_search", {"query": "offline sqlite", "scope": "personal"})
                 self.assertTrue(sr.get("offline_direct_db"))
                 self.assertGreaterEqual(len(sr.get("results", [])), 1)
+                mid = int(sr["results"][0]["id"])
+                idx = backend.call("memory_index", {"query": "offline sqlite", "scope": "personal"})
+                self.assertTrue(idx.get("offline_direct_db"))
+                self.assertGreaterEqual(idx.get("count", 0), 1)
+                tl = backend.call("memory_timeline", {"memory_id": mid, "window": 2})
+                self.assertEqual(tl["anchor"]["id"], mid)
+                det = backend.call("memory_get", {"memory_ids": [mid], "include_revisions": True})
+                self.assertEqual(det["count"], 1)
+                mods = backend.call("memory_module", {"action": "list"})
+                self.assertIn("core", mods)
                 cap = backend.call("memory_capture", {"content": "Captured offline note", "scope": "personal"})
                 self.assertEqual(cap.get("status"), "pending")
                 self.assertIn("id", cap)
             finally:
                 backend.close()
+
+            # 3b. MCP offline backend with invalid token -> AuthError (denied)
+            bad_backend = DaemonMCPBackend("http://127.0.0.1:1", "lm2_dummy_invalid_token_1234567890", timeout_s=0.3, data_dir=str(base))
+            try:
+                with self.assertRaises(AuthError):
+                    bad_backend.call("memory_search", {"query": "offline sqlite", "scope": "personal"})
+            finally:
+                bad_backend.close()
 
             # 4. WorkBuddy backup-first installer in isolated WORKBUDDY_HOME
             wb_home = base / "wb_home"

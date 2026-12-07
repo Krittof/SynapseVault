@@ -225,6 +225,7 @@ class VectorCacheStore:
         ids = sorted({int(mid) for mid in memory_ids if isinstance(mid, int) and mid > 0})
         if not ids:
             return None, {}
+        out: dict[int, array] = {}
         with self.db.read() as conn:
             top_fp = conn.execute(
                 "SELECT fingerprint, COUNT(*) AS cnt FROM embedding_cache GROUP BY fingerprint ORDER BY cnt DESC LIMIT 1"
@@ -232,18 +233,19 @@ class VectorCacheStore:
             if top_fp is None:
                 return None, {}
             fp = str(top_fp["fingerprint"])
-            placeholders = ",".join("?" for _ in ids)
-            rows = conn.execute(
-                f"SELECT e.memory_id, e.dim, e.vector FROM embedding_cache e "
-                f"JOIN memories m ON m.id = e.memory_id AND m.version = e.content_version "
-                f"WHERE e.fingerprint=? AND e.memory_id IN ({placeholders})",
-                [fp, *ids],
-            ).fetchall()
-        out: dict[int, array] = {}
-        for r in rows:
-            arr = decode_vector(bytes(r["vector"]), int(r["dim"]))
-            if arr is not None:
-                out[int(r["memory_id"])] = arr
+            for i in range(0, len(ids), 400):
+                chunk = ids[i : i + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT e.memory_id, e.dim, e.vector FROM embedding_cache e "
+                    f"JOIN memories m ON m.id = e.memory_id AND m.version = e.content_version "
+                    f"WHERE e.fingerprint=? AND e.memory_id IN ({placeholders})",
+                    [fp, *chunk],
+                ).fetchall()
+                for r in rows:
+                    arr = decode_vector(bytes(r["vector"]), int(r["dim"]))
+                    if arr is not None:
+                        out[int(r["memory_id"])] = arr
         return fp, out
 
     def meta_for_memory(self, memory_id: int, current_version: int) -> list[dict[str, Any]]:

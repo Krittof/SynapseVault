@@ -321,6 +321,10 @@ class AutomationManager:
             ret = ephemeral
         out: list[dict[str, Any]] = []
         seen: set[int] = set()
+        from .governance import is_content_eligible_for_persona, is_record_included, load_governance, load_persona
+
+        gov = load_governance(self.store)
+        persona_state = load_persona(self.store)
         try:
             for target_sc, lim in targets:
                 if ret is not None and query:
@@ -335,9 +339,20 @@ class AutomationManager:
                             out.append(row)
                 for row in self.store.list_memories(scope=target_sc, limit=3 if (ret and query) else lim):
                     mid = int(row["id"])
-                    if mid not in seen:
-                        seen.add(mid)
-                        out.append(row)
+                    if mid in seen:
+                        continue
+                    if not is_record_included(
+                        gov,
+                        source_client=row.get("source_client"),
+                        machine=row.get("machine"),
+                        scope=row.get("scope"),
+                        topic=row.get("topic"),
+                    ):
+                        continue
+                    if not is_content_eligible_for_persona(str(row.get("content") or ""), persona_state):
+                        continue
+                    seen.add(mid)
+                    out.append(row)
         finally:
             if ephemeral is not None:
                 ephemeral.close()
@@ -346,6 +361,11 @@ class AutomationManager:
     def run_curate_once(self, *, scope: str | None = None, max_items: int = 12) -> dict[str, Any]:
         if self.store.is_paused():
             return {"skipped": True, "reason": "paused", "created_memories": 0, "consolidated": 0}
+        self.inbox.reclaim_stale_claims(max_age_s=600)
+        from .governance import is_content_eligible_for_persona, is_topic_included, load_governance, load_persona
+
+        gov = load_governance(self.store)
+        persona_state = load_persona(self.store)
         with self._lock:
             url = str(self._cfg.get("llm_url") or "").strip()
             model = str(self._cfg.get("llm_model") or "").strip()
@@ -389,17 +409,34 @@ class AutomationManager:
             for ev in events:
                 by_machine.setdefault(str(ev.get("machine") or "local"), []).append(ev)
             try:
+                safe_topics = [
+                    tp for tp in (packet.get("existing_topics") or [])
+                    if is_topic_included(gov, str(tp)) and is_content_eligible_for_persona(str(tp), persona_state)
+                ]
                 for batch_machine, m_events in by_machine.items():
                     all_ids = [int(e["id"]) for e in m_events]
+                    persona_blocked_ids = [
+                        int(e["id"]) for e in m_events
+                        if not is_content_eligible_for_persona(str(e.get("content") or ""), persona_state)
+                    ]
+                    outbound_events = [
+                        e for e in m_events
+                        if int(e["id"]) not in set(persona_blocked_ids)
+                    ]
+                    if not outbound_events:
+                        if persona_blocked_ids:
+                            total_skipped += self.inbox.mark_events(persona_blocked_ids, "skipped", claim_token=claim_tok)["updated"]
+                            uncommitted_ids.difference_update(persona_blocked_ids)
+                        continue
                     env_sc = env_scope_for_machine(batch_machine)
-                    context_mems = self._select_curator_context(sc, env_sc, m_events)
+                    context_mems = self._select_curator_context(sc, env_sc, outbound_events)
                     allowed_existing_ids = {int(m["id"]) for m in context_mems}
                     hv_ids = {int(m["id"]) for m in context_mems if m.get("source_authority") == "human_verified"}
                     ex_scopes = {int(m["id"]): str(m["scope"]) for m in context_mems}
                     user_prompt = json.dumps({
-                        "scope": sc, "machine": batch_machine, "existing_topics": packet.get("existing_topics") or [],
+                        "scope": sc, "machine": batch_machine, "existing_topics": safe_topics,
                         "existing_memories": [{"id": m["id"], "scope": m["scope"], "authority": m.get("source_authority"), "content": m["content"][:220]} for m in context_mems],
-                        "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in m_events],
+                        "inbox_events": [{"id": e["id"], "source": e.get("source_client"), "content": e["content"][:600]} for e in outbound_events],
                     }, ensure_ascii=False)
                     raw_reply = _call_chat_completions(
                         url=url, model=model, api_key=api_key,
@@ -408,7 +445,7 @@ class AutomationManager:
                     )
                     parsed = _parse_json_object(raw_reply)
                     raw_skips = parsed.get("skip_inbox_ids") if isinstance(parsed.get("skip_inbox_ids"), list) else []
-                    skip_set = {i for i in raw_skips if type(i) is int and i in all_ids}
+                    skip_set = {i for i in raw_skips if type(i) is int and i in all_ids} | set(persona_blocked_ids)
                     keep_ids = [i for i in all_ids if i not in skip_set]
                     batch_id = make_curate_batch_id()
                     sanitized = sanitize_curated_batch(

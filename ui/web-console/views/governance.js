@@ -53,10 +53,16 @@ export async function renderGovernanceView(root, { refreshStatus }) {
     }
   };
 
+  let tokSeq = 0;
+  let govSeq = 0;
+  let personaSeq = 0;
+
   const loadTokens = async () => {
-    tokList.innerHTML = '';
+    const mySeq = ++tokSeq;
     try {
       const res = await state.api.request('GET', '/v1/tokens');
+      if (mySeq !== tokSeq || !tokList.isConnected) return;
+      tokList.innerHTML = '';
       const tbl = el('table');
       tbl.appendChild(el('thead', {}, el('tr', {}, [
         el('th', { text: 'ID' }),
@@ -89,16 +95,26 @@ export async function renderGovernanceView(root, { refreshStatus }) {
               if (!confirm(msg)) return;
               try {
                 await state.api.request('POST', `/v1/tokens/${tk.token_id}/revoke`, {});
+                if (state.issuedTokensByAgent) {
+                  for (const [k, v] of Object.entries(state.issuedTokensByAgent)) {
+                    if (v?.meta?.token_id === tk.token_id || k === tk.client_name) {
+                      delete state.issuedTokensByAgent[k];
+                    }
+                  }
+                }
                 showToast(zh ? `已吊销 ${tk.token_id}` : `Revoked ${tk.token_id}`);
-                await loadTokens();
+                const stillOk = await refreshStatus();
+                if (stillOk) await loadTokens();
               } catch (e) { showToast(friendlyError(e)); }
             },
           }) : el('span', { className: 'muted', text: '—' })),
         ]));
       }
       tbl.appendChild(tbody);
-      tokList.appendChild(tbl);
+      tokList.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) {
+      if (mySeq !== tokSeq || !tokList.isConnected) return;
+      tokList.innerHTML = '';
       tokList.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
   };
@@ -146,9 +162,11 @@ export async function renderGovernanceView(root, { refreshStatus }) {
   const govCard = el('div', { className: 'card' });
   const govWrap = el('div');
   const loadGov = async () => {
-    govWrap.innerHTML = '';
+    const mySeq = ++govSeq;
     try {
       const res = await state.api.request('GET', '/v1/governance');
+      if (mySeq !== govSeq || !govWrap.isConnected) return;
+      govWrap.innerHTML = '';
       const pol = res.policy || {};
       const renderBucket = (title, key, list, nameField) => {
         govWrap.appendChild(el('h4', { text: title }));
@@ -162,8 +180,10 @@ export async function renderGovernanceView(root, { refreshStatus }) {
               className: included ? 'btn btn-sm' : 'btn btn-sm btn-danger',
               text: included ? (zh ? '已启用' : 'Included') : (zh ? '已屏蔽' : 'Excluded'),
               onClick: async () => {
-                await state.api.request('PUT', '/v1/governance', { [key]: { [name]: { included: !included } } });
-                await loadGov();
+                try {
+                  await state.api.request('PUT', '/v1/governance', { [key]: { [name]: { included: !included } } });
+                  await loadGov();
+                } catch (e) { showToast(friendlyError(e)); }
               },
             }),
           ]));
@@ -172,6 +192,8 @@ export async function renderGovernanceView(root, { refreshStatus }) {
       renderBucket(zh ? '机器维度 (machine)' : 'Machines (machine)', 'machines', res.sources?.machines || [], 'machine');
       renderBucket(zh ? '历史客户端来源 (source_client)' : 'Clients (source_client)', 'clients', res.sources?.clients || [], 'source_client');
     } catch (e) {
+      if (mySeq !== govSeq || !govWrap.isConnected) return;
+      govWrap.innerHTML = '';
       govWrap.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
   };
@@ -187,8 +209,10 @@ export async function renderGovernanceView(root, { refreshStatus }) {
   const lockBtn = el('button', { className: 'btn', text: t('gov.lockBtn') });
 
   const loadPersona = async () => {
+    const mySeq = ++personaSeq;
     try {
       const p = await state.api.request('GET', '/v1/persona');
+      if (mySeq !== personaSeq || !pMeta.isConnected) return;
       pText.value = p.draft?.content || '';
       pTerms.value = (p.draft?.blocked_terms || []).join(', ');
       pLocked = Boolean(p.locked);

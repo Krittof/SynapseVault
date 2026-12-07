@@ -295,19 +295,27 @@ export async function renderActiveView() {
   }
   const main = document.getElementById('mainView');
   const tab = TABS.find((x) => x.id === state.activeTab) || TABS[0];
+  const slot = el('div');
   main.innerHTML = '';
+  main.appendChild(slot);
   try {
-    const cleanup = await tab.render(main, { refreshStatus });
-    if (typeof cleanup === 'function') {
-      if (mySeq !== renderSeq) {
+    const cleanup = await tab.render(slot, { refreshStatus });
+    if (mySeq !== renderSeq) {
+      slot.remove();
+      if (typeof cleanup === 'function') {
         try { cleanup(); } catch { /* ignore */ }
-      } else {
-        activeViewCleanup = cleanup;
       }
+      return;
+    }
+    if (typeof cleanup === 'function') {
+      activeViewCleanup = cleanup;
     }
   } catch (err) {
     if (mySeq === renderSeq) {
-      main.appendChild(el('div', { className: 'card err', text: friendlyError(err) }));
+      slot.innerHTML = '';
+      slot.appendChild(el('div', { className: 'card err', text: friendlyError(err) }));
+    } else {
+      slot.remove();
     }
   }
 }
@@ -321,11 +329,26 @@ async function toggleLanguage() {
   if (isTourActive()) refreshTourLanguage();
 }
 
+async function probeTokenStatus(token) {
+  const res = await fetch(`${state.api.baseUrl}/v1/status`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  let payload = {};
+  try { payload = await res.json(); } catch { payload = {}; }
+  if (!res.ok || !payload.ok) {
+    const err = new Error(payload.message || payload.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return payload.data || payload.result || {};
+}
+
 async function boot() {
   const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-  if (hash.get('token')) {
-    state.api.setToken(hash.get('token'));
-    sessionStorage.setItem('llmmem.token', state.api.token);
+  const hashToken = (hash.get('token') || '').trim();
+  if (hashToken) {
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
 
@@ -341,6 +364,8 @@ async function boot() {
   document.getElementById('tokenBtn').addEventListener('click', () => {
     document.getElementById('authErr').classList.add('hidden');
     document.getElementById('authTokenInput').value = '';
+    const asChk = document.getElementById('authAutostartChk');
+    if (asChk) asChk.checked = !state.status;
     syncAuthDismissControls();
     document.getElementById('authModal').classList.remove('hidden');
   });
@@ -365,40 +390,45 @@ async function boot() {
     }
   });
 
+  let connecting = false;
   const doConnect = async () => {
+    if (connecting) return;
     const val = document.getElementById('authTokenInput').value.trim();
     const errEl = document.getElementById('authErr');
+    const connectBtn = document.getElementById('authConnectBtn');
     errEl.classList.add('hidden');
     if (!val) {
       errEl.textContent = t('common.emptyTokenErr');
       errEl.classList.remove('hidden');
       return;
     }
-    const prevTok = state.api.token;
-    const prevStatus = state.status;
-    state.api.setToken(val);
-    const ok = await refreshStatus();
-    if (ok) {
+    const wasConnected = Boolean(state.status);
+    connecting = true;
+    if (connectBtn) connectBtn.disabled = true;
+    try {
+      const nextStatus = await probeTokenStatus(val);
+      state.api.setToken(val);
+      state.status = nextStatus;
       state.issuedTokensByAgent = {};
       sessionStorage.setItem('llmmem.token', val);
       const remember = Boolean(document.getElementById('authRememberChk')?.checked);
       if (remember) localStorage.setItem('llmmem.token', val);
       else localStorage.removeItem('llmmem.token');
-      const wantAutostart = Boolean(document.getElementById('authAutostartChk')?.checked);
+      renderStatusBar();
+      document.getElementById('authModal').classList.add('hidden');
+      const wantAutostart = !wasConnected && Boolean(document.getElementById('authAutostartChk')?.checked);
       if (wantAutostart && state.status?.token_role === 'admin') {
         state.api.request('PUT', '/v1/config/autostart', { enabled: true }).catch(() => {});
       }
       syncAuthDismissControls();
-      renderActiveView();
-    } else {
-      if (prevStatus && prevTok) {
-        state.api.setToken(prevTok);
-        state.status = prevStatus;
-        renderStatusBar();
-      }
+      await renderActiveView();
+    } catch {
       syncAuthDismissControls();
       errEl.textContent = t('common.authFailed');
       errEl.classList.remove('hidden');
+    } finally {
+      connecting = false;
+      if (connectBtn) connectBtn.disabled = false;
     }
   };
 
@@ -417,6 +447,21 @@ async function boot() {
       if (cmd && elCmd) elCmd.textContent = cmd;
     })
     .catch(() => {});
+  if (hashToken) {
+    try {
+      const nextStatus = await probeTokenStatus(hashToken);
+      state.api.setToken(hashToken);
+      state.status = nextStatus;
+      sessionStorage.setItem('llmmem.token', hashToken);
+      renderStatusBar();
+      document.getElementById('authModal').classList.add('hidden');
+      await renderActiveView();
+      maybeAutoPromptEnvReview({ refreshStatus, onChanged: renderActiveView });
+      return;
+    } catch {
+      // Fall through to existing stored token or auth modal without wiping stored credentials.
+    }
+  }
   if (state.api.token) {
     const ok = await refreshStatus();
     if (ok) await renderActiveView();

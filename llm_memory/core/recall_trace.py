@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 from typing import Any
 
 from .db import DatabaseManager, sha256_text, utc_now
-from .validators import build_scope_filter_sql
+from .validators import build_scope_filter_sql, scope_matches_patterns
 
 DEFAULT_MAX_TRACE_ROWS = 5000
 MAX_QUERY_PREVIEW_CHARS = 160
@@ -26,6 +27,7 @@ class RecallTraceService:
         self.db = db
         self.max_rows = max(100, int(max_rows))
         self._writes_since_prune = 0
+        self._prune_lock = threading.Lock()
 
     def is_enabled(self) -> bool:
         try:
@@ -106,9 +108,13 @@ class RecallTraceService:
                     f"UPDATE memories SET hit_count = hit_count + 1, last_hit_at = ? WHERE id IN ({placeholders})",
                     [now, *hit_ids],
                 )
-        self._writes_since_prune += 1
-        if self._writes_since_prune >= 100:
-            self._writes_since_prune = 0
+        should_prune = False
+        with self._prune_lock:
+            self._writes_since_prune += 1
+            if self._writes_since_prune >= 100:
+                self._writes_since_prune = 0
+                should_prune = True
+        if should_prune:
             try:
                 self.prune(keep_last=self.max_rows)
             except Exception:
@@ -142,6 +148,28 @@ class RecallTraceService:
             "global_revision": int(row["global_revision"]),
             "elapsed_ms": float(row["elapsed_ms"]),
         }
+
+    @staticmethod
+    def filter_trace_items(
+        trace: dict[str, Any],
+        *,
+        allowed_scopes: Any = None,
+        bound_machine: str | None = None,
+    ) -> dict[str, Any]:
+        """Filter `returned_items` to only those permitted by caller `allowed_scopes` & `bound_machine`."""
+        if allowed_scopes is None and bound_machine is None:
+            return trace
+        pats = list(allowed_scopes) if allowed_scopes is not None else ["*"]
+        if "*" in pats and bound_machine is None:
+            return trace
+        filtered = [
+            it for it in (trace.get("returned_items") or [])
+            if scope_matches_patterns(str(it.get("scope") or "personal"), pats, bound_machine=bound_machine)
+        ]
+        out = dict(trace)
+        out["returned_items"] = filtered
+        out["result_count"] = len(filtered)
+        return out
 
     def get_trace(self, trace_id: str) -> dict[str, Any] | None:
         if not isinstance(trace_id, str) or not trace_id.strip():
@@ -190,7 +218,10 @@ class RecallTraceService:
                 f"SELECT * FROM recall_traces {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 params,
             ).fetchall()
-        out = [self._row_to_dict(r) for r in rows]
+        out = [
+            self.filter_trace_items(self._row_to_dict(r), allowed_scopes=allowed_scopes, bound_machine=bound_machine)
+            for r in rows
+        ]
         if memory_id is not None:
             mid = int(memory_id)
             out = [t for t in out if any(int(it.get("id", -1)) == mid for it in t["returned_items"])][:lim]

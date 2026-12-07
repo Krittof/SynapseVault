@@ -69,6 +69,7 @@ def handle_reflect_route(ctx: "RequestContext") -> "RouteResult | None":
             source_client=tok.client_name,
             machine=tok.machine,
             search_terms=body.get("search_terms") if isinstance(body.get("search_terms"), list) else None,
+            is_human_verified=(tok.role == "admin"),
         )
         s.dsh.retire_pending()
         return 200, {"ok": True, "data": res}

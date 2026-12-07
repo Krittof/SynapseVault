@@ -129,25 +129,32 @@ class RelationsService:
         ids = sorted({int(mid) for mid in memory_ids if isinstance(mid, int) and mid > 0})
         if not ids:
             return {}
-        placeholders = ",".join("?" for _ in ids)
         conf_sql = "AND confirmed=1" if confirmed_only else ""
-        with self.db.read() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM memory_relations "
-                f"WHERE (source_id IN ({placeholders}) OR target_id IN ({placeholders})) {conf_sql}",
-                [*ids, *ids],
-            ).fetchall()
         adj: dict[int, list[dict[str, Any]]] = {mid: [] for mid in ids}
-        for r in rows:
-            s, t = int(r["source_id"]), int(r["target_id"])
-            if s in adj:
-                adj[s].append(
-                    {"neighbor_id": t, "relation_type": r["relation_type"], "direction": "out", "weight": float(r["weight"])}
-                )
-            if t in adj:
-                adj[t].append(
-                    {"neighbor_id": s, "relation_type": r["relation_type"], "direction": "in", "weight": float(r["weight"])}
-                )
+        seen_edges: set[tuple[int, int, str]] = set()
+        with self.db.read() as conn:
+            for i in range(0, len(ids), 400):
+                chunk = ids[i : i + 400]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT * FROM memory_relations "
+                    f"WHERE (source_id IN ({placeholders}) OR target_id IN ({placeholders})) {conf_sql}",
+                    [*chunk, *chunk],
+                ).fetchall()
+                for r in rows:
+                    s, t, rtype = int(r["source_id"]), int(r["target_id"]), str(r["relation_type"])
+                    ekey = (s, t, rtype)
+                    if ekey in seen_edges:
+                        continue
+                    seen_edges.add(ekey)
+                    if s in adj:
+                        adj[s].append(
+                            {"neighbor_id": t, "relation_type": rtype, "direction": "out", "weight": float(r["weight"])}
+                        )
+                    if t in adj:
+                        adj[t].append(
+                            {"neighbor_id": s, "relation_type": rtype, "direction": "in", "weight": float(r["weight"])}
+                        )
         return adj
 
     # --- Dynamic Topic Views ---

@@ -257,7 +257,8 @@ export function renderGraphFrame(ctx, w, h, dpr, graphData, view) {
       .map((n) => projected.get(n.id))
       .filter(Boolean);
     const col = getModuleColor(activeMod, view.groupBy);
-    drawModuleHull2D(ctx, modPts, col, `${activeMod} (${modPts.length})`, w, h);
+    const hullLabel = graphData.modLabels?.get(activeMod) || activeMod;
+    drawModuleHull2D(ctx, modPts, col, `${hullLabel} (${modPts.length})`, w, h);
   }
 
   // Edges

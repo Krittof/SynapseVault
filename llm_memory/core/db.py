@@ -350,19 +350,33 @@ class DatabaseManager:
         self.db_path = Path(db_path).expanduser().resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._tls = threading.local()
+        self._init_wal()
         self._apply_migrations()
+
+    def _init_wal(self) -> None:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            conn.close()
 
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
-        conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
     @contextmanager
     def read(self):
+        active = getattr(self._tls, "write_conn", None)
+        if active is not None:
+            yield active
+            return
         conn = self.connect()
         try:
             yield conn
@@ -372,7 +386,28 @@ class DatabaseManager:
     @contextmanager
     def write(self):
         with self._lock:
+            active = getattr(self._tls, "write_conn", None)
+            if active is not None:
+                depth = int(getattr(self._tls, "sp_depth", 0)) + 1
+                self._tls.sp_depth = depth
+                sp_name = f"sv_sp_{depth}"
+                active.execute(f"SAVEPOINT {sp_name}")
+                try:
+                    yield active
+                    active.execute(f"RELEASE SAVEPOINT {sp_name}")
+                except BaseException:
+                    try:
+                        active.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                        active.execute(f"RELEASE SAVEPOINT {sp_name}")
+                    except sqlite3.Error:
+                        pass
+                    raise
+                finally:
+                    self._tls.sp_depth = depth - 1
+                return
             conn = self.connect()
+            self._tls.write_conn = conn
+            self._tls.sp_depth = 0
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 yield conn
@@ -384,6 +419,8 @@ class DatabaseManager:
                     pass
                 raise
             finally:
+                self._tls.write_conn = None
+                self._tls.sp_depth = 0
                 conn.close()
 
     def _apply_migrations(self) -> None:

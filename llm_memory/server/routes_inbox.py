@@ -42,7 +42,7 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
         saved = inbox.enqueue(
             str(body.get("content") or ""),
             scope=target_scope,
-            source_client=body.get("source_client") or tok.client_name,
+            source_client=tok.client_name if tok.role != "admin" else (body.get("source_client") or tok.client_name),
             machine=tok.machine if tok.role != "admin" else (req_machine or tok.machine),
             session_ref=str(body.get("session_ref") or ""),
             event_key=body.get("event_key"),
@@ -194,7 +194,7 @@ def handle_inbox_route(ctx: RequestContext) -> RouteResult:
             machine=tok.machine if tok.role != "admin" else str(body.get("machine") or tok.machine),
             detected_signals=body.get("detected_signals") if isinstance(body.get("detected_signals"), list) else [],
             review_kind=str(body.get("review_kind") or "machine_env_candidate"),
-            source_client=str(body.get("source_client") or tok.client_name),
+            source_client=tok.client_name if tok.role != "admin" else str(body.get("source_client") or tok.client_name),
         )
         return 201, {"ok": True, "data": staged}
 

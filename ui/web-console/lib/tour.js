@@ -75,8 +75,8 @@ const STEPS = [
     fallback: '.graph-card',
     titleZh: '第 6 步：2D / 3D 模块关系图谱',
     titleEn: 'Step 6: 2D / 3D Module & Relation Graph',
-    descZh: '一键切换「2D 平面 / 3D 星图」，鼠标悬停任意节点自动高亮同属一个模块的记忆脉络，直观查看冲突/取代/细化连线；点击节点可在右侧检视器直接编辑、设红线或跳转关联记忆。',
-    descEn: 'Toggle 2D / 3D views, hover any node to highlight its entire module cluster and relation edges (contradicts/supersedes/elaborates), and click to inspect or edit on the right.',
+    descZh: '一键切换「2D 平面 / 3D 星图」，鼠标悬停任意节点自动高亮同属一个模块的记忆脉络，直观查看冲突/取代/细化连线；点击节点可在右侧检视器查看全文、聚焦同模块、复制或跳转关联记忆。',
+    descEn: 'Toggle 2D / 3D views, hover any node to highlight its entire module cluster and relation edges (contradicts/supersedes/elaborates), and click to inspect details, focus the module, copy, or jump to neighbors.',
   },
   {
     tab: 'settings',

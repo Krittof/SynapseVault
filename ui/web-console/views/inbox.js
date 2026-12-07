@@ -15,8 +15,15 @@ export async function renderInboxView(root, { refreshStatus }) {
 
   const qCard = el('div', { className: 'card', 'data-tour': 'inbox-queue' });
   const qList = el('div');
+  const statusSel = el('select', { style: 'width:auto;min-width:110px;' }, [
+    el('option', { value: 'pending', text: zh ? '仅待整理 (pending)' : 'Pending only' }),
+    el('option', { value: 'all', text: zh ? '全部记录 (all)' : 'All statuses' }),
+  ]);
   const pullBox = el('pre', { className: 'code' });
   const pullAcc = el('div', { className: 'acc-wrap' }, [el('div', { className: 'acc-inner' }, [pullBox])]);
+  let inboxSeq = 0;
+  let reviewSeq = 0;
+  let actionBusy = false;
 
   const openPromoteDialog = (ev, onDone) => {
     const contentIn = el('textarea', { style: 'min-height:100px;' });
@@ -40,7 +47,11 @@ export async function renderInboxView(root, { refreshStatus }) {
           type: 'button',
           className: 'btn btn-primary',
           text: t('inbox.promoteBtn'),
-          onClick: async () => {
+          onClick: async (clickEv) => {
+            if (actionBusy) return;
+            const btn = clickEv.currentTarget;
+            actionBusy = true;
+            if (btn) btn.disabled = true;
             try {
               const terms = aliasesIn.value.split(',').map((s) => s.trim()).filter(Boolean);
               const res = await state.api.request('POST', '/v1/consolidate/commit', {
@@ -67,13 +78,20 @@ export async function renderInboxView(root, { refreshStatus }) {
               await refreshStatus();
               await onDone();
             } catch (e) { showToast(friendlyError(e)); }
+            finally {
+              actionBusy = false;
+              if (btn) btn.disabled = false;
+            }
           },
         }),
       ]),
     ]);
   };
 
-  const discardItem = async (ev, onDone) => {
+  const discardItem = async (ev, onDone, btn) => {
+    if (actionBusy) return;
+    actionBusy = true;
+    if (btn) btn.disabled = true;
     try {
       await state.api.request('POST', '/v1/consolidate/commit', {
         scope: ev.scope || 'personal',
@@ -84,13 +102,22 @@ export async function renderInboxView(root, { refreshStatus }) {
       await refreshStatus();
       await onDone();
     } catch (e) { showToast(friendlyError(e)); }
+    finally {
+      actionBusy = false;
+      if (btn) btn.disabled = false;
+    }
   };
 
   const refreshReviewBanner = async () => {
-    reviewBanner.innerHTML = '';
-    if (state.status?.token_role !== 'admin') return;
+    const mySeq = ++reviewSeq;
+    if (state.status?.token_role !== 'admin') {
+      reviewBanner.innerHTML = '';
+      return;
+    }
     try {
       const pr = await state.api.request('GET', '/v1/reviews/pending?limit=100');
+      if (mySeq !== reviewSeq || !reviewBanner.isConnected) return;
+      reviewBanner.innerHTML = '';
       const cnt = Number(pr.count || ((pr.items || []).length + (pr.conflicts || []).length) || 0);
       const cCnt = (pr.conflicts || []).length;
       if (cnt > 0) {
@@ -117,10 +144,13 @@ export async function renderInboxView(root, { refreshStatus }) {
   };
 
   const loadInbox = async () => {
-    qList.innerHTML = '';
+    const mySeq = ++inboxSeq;
     await refreshReviewBanner();
     try {
-      const res = await state.api.request('GET', '/v1/inbox?status=all&limit=100');
+      const st = encodeURIComponent(statusSel.value || 'pending');
+      const res = await state.api.request('GET', `/v1/inbox?status=${st}&limit=100`);
+      if (mySeq !== inboxSeq || !qList.isConnected) return;
+      qList.innerHTML = '';
       const items = res.items || [];
       if (!items.length) {
         qList.appendChild(el('p', { className: 'muted', text: t('common.noData') }));
@@ -157,7 +187,7 @@ export async function renderInboxView(root, { refreshStatus }) {
                 el('button', {
                   className: 'btn btn-sm btn-danger',
                   text: t('inbox.discardBtn'),
-                  onClick: () => discardItem(ev, loadInbox),
+                  onClick: (clickEv) => discardItem(ev, loadInbox, clickEv.currentTarget),
                 }),
               ]))
           : el('span', { className: 'muted', text: '—' });
@@ -176,9 +206,12 @@ export async function renderInboxView(root, { refreshStatus }) {
       tbl.appendChild(tbody);
       qList.appendChild(el('div', { className: 'table-wrap' }, tbl));
     } catch (e) {
+      if (mySeq !== inboxSeq || !qList.isConnected) return;
+      qList.innerHTML = '';
       qList.appendChild(el('p', { className: 'err', text: friendlyError(e) }));
     }
   };
+  statusSel.addEventListener('change', loadInbox);
 
   capCard.append(
     el('h3', {}, [t('inbox.captureTitle'), helpIcon('inbox')]),
@@ -187,7 +220,11 @@ export async function renderInboxView(root, { refreshStatus }) {
     el('button', {
       className: 'btn btn-primary',
       text: t('inbox.captureBtn'),
-      onClick: async () => {
+      onClick: async (clickEv) => {
+        if (actionBusy) return;
+        const btn = clickEv.currentTarget;
+        actionBusy = true;
+        if (btn) btn.disabled = true;
         try {
           await state.api.request('POST', '/v1/inbox/capture', { content: cText.value, scope: cScope.value.trim() || 'personal' });
           cText.value = '';
@@ -195,6 +232,10 @@ export async function renderInboxView(root, { refreshStatus }) {
           await refreshStatus();
           await loadInbox();
         } catch (e) { showToast(friendlyError(e)); }
+        finally {
+          actionBusy = false;
+          if (btn) btn.disabled = false;
+        }
       },
     }),
   );
@@ -203,6 +244,7 @@ export async function renderInboxView(root, { refreshStatus }) {
     el('div', { className: 'row-between', style: 'margin-bottom:8px;' }, [
       el('h3', { text: t('inbox.title'), style: 'margin:0;' }),
       el('div', { className: 'row' }, [
+        statusSel,
         el('button', {
           className: 'btn btn-sm',
           text: t('inbox.pullBtn'),

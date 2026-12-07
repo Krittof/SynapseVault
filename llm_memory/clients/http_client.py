@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import ssl
 import threading
+import time
 import urllib.parse
 from typing import Any
 
@@ -42,17 +44,23 @@ class MemoryHttpClient:
         self.token = (token or "").strip()
         if not self.token:
             raise ValueError("Bearer token is required")
-        self.timeout_s = max(1.0, float(timeout_s))
+        self.timeout_s = max(0.2, float(timeout_s))
         self._lock = threading.Lock()
         self._conn: http.client.HTTPConnection | None = None
 
-    def _get_conn(self) -> http.client.HTTPConnection:
+    def _get_conn(self, timeout_s: float | None = None) -> http.client.HTTPConnection:
+        eff_timeout = max(0.05, float(timeout_s if timeout_s is not None else self.timeout_s))
         if self._conn is None:
             if self.scheme == "https":
                 ctx = ssl.create_default_context()
-                self._conn = http.client.HTTPSConnection(self.host, self.port, timeout=self.timeout_s, context=ctx)
+                self._conn = http.client.HTTPSConnection(self.host, self.port, timeout=eff_timeout, context=ctx)
             else:
-                self._conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout_s)
+                self._conn = http.client.HTTPConnection(self.host, self.port, timeout=eff_timeout)
+        elif self._conn.sock is not None:
+            try:
+                self._conn.sock.settimeout(eff_timeout)
+            except OSError:
+                pass
         return self._conn
 
     def close(self) -> None:
@@ -77,15 +85,42 @@ class MemoryHttpClient:
             headers["Content-Length"] = str(len(data))
 
         with self._lock:
+            deadline = time.monotonic() + self.timeout_s
             last_exc: Exception | None = None
             for attempt in range(2):
-                conn = self._get_conn()
+                remaining = deadline - time.monotonic()
+                if attempt > 0 and remaining <= 0.05:
+                    break
+                reused = self._conn is not None
+                conn = self._get_conn(timeout_s=max(0.05, remaining))
+                got_response = False
+                sent_request = False
                 try:
+                    if conn.sock is None:
+                        conn.connect()
                     conn.request(method.upper(), full_path, body=data, headers=headers)
+                    sent_request = True
                     resp = conn.getresponse()
+                    got_response = True
                     raw = resp.read().decode("utf-8", errors="replace")
                     status = int(resp.status)
+                    if resp.will_close:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        self._conn = None
                     break
+                except (TimeoutError, socket.timeout) as exc:
+                    last_exc = exc
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                    if not sent_request:
+                        raise ConnectionError(f"HTTP connect timed out: {exc}") from None
+                    raise TimeoutError(f"HTTP request timed out: {exc}") from None
                 except (http.client.HTTPException, ConnectionError, OSError) as exc:
                     last_exc = exc
                     try:
@@ -93,10 +128,16 @@ class MemoryHttpClient:
                     except Exception:
                         pass
                     self._conn = None
-                    if attempt == 1:
-                        raise RuntimeError(f"HTTP connection failed: {exc}") from None
+                    # Retry at most once ONLY when a reused keep-alive socket broke before response bytes.
+                    if attempt == 0 and reused and not got_response and (deadline - time.monotonic()) > 0.05:
+                        continue
+                    if isinstance(exc, ConnectionError):
+                        raise
+                    raise ConnectionError(f"HTTP connection failed: {exc}") from None
             else:
-                raise RuntimeError(f"HTTP connection failed: {last_exc}")
+                if isinstance(last_exc, ConnectionError):
+                    raise last_exc
+                raise ConnectionError(f"HTTP connection failed: {last_exc}")
 
         try:
             payload = json.loads(raw) if raw else {}

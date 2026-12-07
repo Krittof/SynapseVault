@@ -12,39 +12,55 @@ from typing import Any
 
 from ..core.platform_paths import default_db_path, default_token_path, load_protected_text, resolve_data_dir
 from ..core.store import slugify_workspace
-from .http_client import MemoryHttpClient
+from .http_client import HttpClientError, MemoryHttpClient
 
 
-def _direct_db_recall_packet(data_dir: str | None, req_body: dict[str, Any]) -> dict[str, Any] | None:
-    """Offline fallback: query local SQLite directly (Tier 0, 0 resident daemon) when HTTP daemon is stopped."""
+def _direct_db_recall_packet(
+    data_dir: str | None,
+    token: str,
+    req_body: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Offline fallback: query local SQLite directly (Tier 0, authenticated) when HTTP daemon is stopped."""
+    if not token:
+        return None
     db_path = default_db_path(resolve_data_dir(data_dir))
     if not db_path.is_file():
         return None
-    from ..core.db import DatabaseManager
-    from ..core.relations import RelationsService
-    from ..core.retrieval import AdaptiveRetriever
-    from ..core.store import MemoryStore
+    from ..core.auth import AuthError, TokenManager, authenticate_direct_client
+    from ..core.direct_services import create_direct_services
 
-    store = MemoryStore(DatabaseManager(db_path))
-    if store.is_paused():
-        return {"items": []}
-    ret = AdaptiveRetriever(store, relations=RelationsService(store))
+    svc = create_direct_services(db_path)
     try:
-        return ret.build_recall_packet(
+        try:
+            tok, bound_machine = authenticate_direct_client(svc.store, token)
+            req_scope = str(req_body.get("scope") or "personal")
+            TokenManager(svc.store).authorize(tok, "recall_packet", scope=None if req_scope == "*" else req_scope)
+        except AuthError:
+            return None
+        if svc.store.is_paused():
+            return {"items": []}
+        eff_scopes = None if (tok.role == "admin" and "*" in tok.allowed_scopes) else tok.allowed_scopes
+        return svc.retriever.build_recall_packet(
             str(req_body.get("query") or ""),
-            scope=str(req_body.get("scope") or "personal"),
+            scope=req_scope,
             include_personal=bool(req_body.get("include_personal", True)),
+            allowed_scopes=eff_scopes,
+            bound_machine=bound_machine,
             include_pinned=bool(req_body.get("include_pinned", True)),
             limit=req_body.get("limit"),
             max_guaranteed=req_body.get("max_guaranteed"),
             max_chars=req_body.get("max_chars"),
             mmr=req_body.get("mmr"),
             mmr_lambda=req_body.get("mmr_lambda"),
+            record_trace=True,
+            trace_client=tok.client_name,
+            trace_machine=tok.machine,
             trace_channel="hook_inject_offline",
             session_id=str(req_body.get("session_id") or "").strip() or None,
+            respect_auto_inject=True,
         )
     finally:
-        ret.close()
+        svc.close()
 
 _DEDUP_MAX_ENTRIES = 64
 
@@ -208,14 +224,24 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             req_body["mmr"] = False
 
         res: dict[str, Any] | None = None
-        if tok:
-            try:
-                cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
-                res = cli.request("POST", "/v1/recall-packet", req_body)
-            except Exception:
-                res = None
+        if not tok:
+            return _empty()
+        cli: MemoryHttpClient | None = None
+        try:
+            cli = MemoryHttpClient(args.origin, token=tok, timeout_s=max(0.2, min(float(args.timeout or 0.7), 3.0)))
+            res = cli.request("POST", "/v1/recall-packet", req_body)
+        except HttpClientError as exc:
+            # Fail closed on any 4xx (invalid/revoked token, unmounted agent, forbidden scope).
+            if 400 <= exc.status_code < 500:
+                return _empty()
+            res = None
+        except (ConnectionError, TimeoutError, OSError):
+            res = None
+        finally:
+            if cli is not None:
+                cli.close()
         if res is None:
-            res = _direct_db_recall_packet(data_dir, req_body)
+            res = _direct_db_recall_packet(data_dir, tok, req_body)
         if not res:
             return _empty()
         hits = res.get("items") or []

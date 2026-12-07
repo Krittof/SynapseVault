@@ -292,6 +292,7 @@ class AdaptiveRetriever:
         min_score: float = 0.25, min_ratio_to_top: float = 0.45,
         record_trace: bool = False, trace_client: str | None = None,
         trace_machine: str | None = None, trace_channel: str = "search",
+        _prefetched_rows: tuple[list[dict[str, Any]], set[int]] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not isinstance(query, str) or not query.strip() or "\x00" in query:
@@ -320,24 +321,28 @@ class AdaptiveRetriever:
             if q_vec is None:
                 embed_fut = self._get_pool().submit(provider.embed_query, query)
 
-        persona_state = load_persona(self.store)
         eval_epoch = float(as_of) if as_of is not None else time.time()
-        rows = [
-            r for r in self.store.list_memories(
-                scope=None, scopes=target_scopes, bound_machine=bound_machine,
-                include_suppressed=False, include_forgotten=False,
-                kind=kind, machine=machine, source_client=source_client,
-            )
-            if is_record_included(
-                gov, source_client=r.get("source_client"), machine=r.get("machine"),
-                scope=r.get("scope"), topic=r.get("topic"),
-            )
-            and is_content_eligible_for_persona(r["content"], persona_state)
-            and _is_time_valid(r, eval_epoch)
-        ]
-        superseded_ids: set[int] = set()
-        if not include_superseded and rows:
-            rows, superseded_ids = filter_superseded_rows(rows, self.relations)
+        if _prefetched_rows is not None and kind is None and machine is None and source_client is None:
+            rows = list(_prefetched_rows[0])
+            superseded_ids = set(_prefetched_rows[1])
+        else:
+            persona_state = load_persona(self.store)
+            rows = [
+                r for r in self.store.list_memories(
+                    scope=None, scopes=target_scopes, bound_machine=bound_machine,
+                    include_suppressed=False, include_forgotten=False,
+                    kind=kind, machine=machine, source_client=source_client,
+                )
+                if is_record_included(
+                    gov, source_client=r.get("source_client"), machine=r.get("machine"),
+                    scope=r.get("scope"), topic=r.get("topic"),
+                )
+                and is_content_eligible_for_persona(r["content"], persona_state)
+                and _is_time_valid(r, eval_epoch)
+            ]
+            superseded_ids = set()
+            if not include_superseded and rows:
+                rows, superseded_ids = filter_superseded_rows(rows, self.relations)
 
         pool_size = max(lim * 4, 16)
         lex_hits = self._lexical_rank(query, rows, limit=pool_size, project_boost_scope=project_boost_scope, now_epoch=eval_epoch)
@@ -373,7 +378,12 @@ class AdaptiveRetriever:
                         continue
                     cos = _dot(q_vec, d_vec)
                     if cos >= min_cosine:
-                        adj = cos * (PROJECT_SCOPE_BOOST if project_boost_scope and r.get("scope") == project_boost_scope else 1.0) * authority_multiplier(r)
+                        adj = (
+                            cos
+                            * (PROJECT_SCOPE_BOOST if project_boost_scope and r.get("scope") == project_boost_scope else 1.0)
+                            * compute_temporal_multiplier(r, eval_epoch)
+                            * authority_multiplier(r)
+                        )
                         sem_scored.append((r, adj, cos))
                 sem_scored.sort(key=lambda x: x[1], reverse=True)
                 if sem_scored:
@@ -463,83 +473,18 @@ class AdaptiveRetriever:
         as_of: float | None = None, include_superseded: bool = False,
         record_trace: bool = False, trace_client: str | None = None,
         trace_machine: str | None = None, trace_channel: str = "recall_packet",
-        session_id: str | None = None,
+        session_id: str | None = None, respect_auto_inject: bool = False,
     ) -> dict[str, Any]:
-        t0 = time.perf_counter()
-        if self.store.is_paused():
-            return {"paused": True, "global_revision": self.store.global_revision(), "trace_id": None, "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
-        target_scopes, project_boost_scope = resolve_search_scopes(scope, include_personal=include_personal, allowed_scopes=allowed_scopes, current_machine=trace_machine or "local")
-        if target_scopes is not None and not target_scopes:
-            return {"paused": False, "tier": "tier0_lexical_maxsim", "degraded": False, "reason": "no_allowed_scopes", "mmr_applied": False, "adaptive_dropped": 0, "trace_id": None, "global_revision": self.store.global_revision(), "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2), "pinned_system": "", "dynamic_packet": "", "guaranteed_items": [], "items": []}
-        gov, persona_state = load_governance(self.store), load_persona(self.store)
-        budget = resolve_recall_budget(
-            gov, source_client=trace_client,
-            overrides={
-                "limit": limit, "max_chars": max_chars, "max_guaranteed": max_guaranteed,
-                "mmr": mmr, "mmr_lambda": mmr_lambda, "adaptive": adaptive,
-                "min_score": min_score, "min_ratio_to_top": min_ratio_to_top,
-            },
+        from .recall_packet import build_recall_packet_impl
+
+        return build_recall_packet_impl(
+            self, query, scope=scope, include_personal=include_personal,
+            allowed_scopes=allowed_scopes, bound_machine=bound_machine, limit=limit,
+            max_chars=max_chars, include_pinned=include_pinned,
+            max_guaranteed=max_guaranteed, mmr=mmr, mmr_lambda=mmr_lambda,
+            adaptive=adaptive, min_score=min_score, min_ratio_to_top=min_ratio_to_top,
+            as_of=as_of, include_superseded=include_superseded,
+            record_trace=record_trace, trace_client=trace_client,
+            trace_machine=trace_machine, trace_channel=trace_channel,
+            session_id=session_id, respect_auto_inject=respect_auto_inject,
         )
-        eff_limit = max(1, min(int(budget["limit"]), MAX_PACKET_ITEMS))
-        eff_chars = max(MIN_BUDGET_CHARS, min(int(budget["max_chars"]), MAX_BUDGET_CHARS))
-        eff_guaranteed, eff_mmr, eff_lambda = int(budget["max_guaranteed"]), bool(budget["mmr"]), float(budget["mmr_lambda"])
-        eff_adaptive, eff_min_s, eff_min_r = bool(budget["adaptive"]), float(budget["min_score"]), float(budget["min_ratio_to_top"])
-        eval_epoch = float(as_of) if as_of is not None else time.time()
-
-        pinned_lines: list[str] = []
-        guaranteed: list[dict[str, Any]] = []
-        eligible_by_id: dict[int, dict[str, Any]] = {}
-        if include_pinned or (session_id and project_boost_scope):
-            eligible_rows = [
-                r for r in self.store.list_memories(scope=None, scopes=target_scopes, bound_machine=bound_machine, limit=500)
-                if is_record_included(gov, source_client=r.get("source_client"), machine=r.get("machine"), scope=r.get("scope"), topic=r.get("topic"))
-                and is_content_eligible_for_persona(r["content"], persona_state)
-                and _is_time_valid(r, eval_epoch)
-            ]
-            if not include_superseded and eligible_rows:
-                eligible_rows, _ = filter_superseded_rows(eligible_rows, self.relations)
-            eligible_by_id = {int(r["id"]): r for r in eligible_rows}
-            if include_pinned:
-                for k in ("persona", "user_profile"):
-                    for row in [r for r in eligible_rows if r["kind"] == k][:10]:
-                        pinned_lines.append(f"[#{row['id']} v{row['version']} {row['kind']}] {row['content'][:240]}")
-                guaranteed = select_guaranteed_slots(
-                    eligible_rows, project_scope=project_boost_scope,
-                    max_guaranteed=eff_guaranteed, include_persona_fallback=False,
-                )
-
-        search_res = self.search(
-            query, scope=scope, include_personal=include_personal, allowed_scopes=allowed_scopes, bound_machine=bound_machine,
-            limit=eff_limit, skip_small_talk=True, mmr=eff_mmr, mmr_lambda=eff_lambda,
-            adaptive=eff_adaptive, min_score=eff_min_s, min_ratio_to_top=eff_min_r,
-            as_of=as_of, include_superseded=include_superseded, record_trace=False,
-            trace_machine=trace_machine,
-        )
-
-        from .continuity import prepend_turn1_handoff
-
-        dyn_results = prepend_turn1_handoff(self.store, eligible_by_id, list(search_res["results"]), project_scope=project_boost_scope, query=query, session_id=session_id, now_ts=eval_epoch)
-        lines, kept, kept_guaranteed = assemble_recall_packet_entries(
-            guaranteed, dyn_results, eligible_by_id, self.relations,
-            include_pinned=include_pinned, eff_limit=eff_limit, eff_chars=eff_chars,
-            max_item_chars=MAX_ITEM_CHARS, notice=RECALL_NOTICE,
-        )
-
-        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        trace_id = self._maybe_record_trace(
-            enabled=record_trace, query=query, scope=scope, channel=trace_channel,
-            client=trace_client, machine=trace_machine, tier=search_res["tier"],
-            degraded=search_res["degraded"], reason=search_res["reason"],
-            mmr_applied=search_res.get("mmr_applied", False), guaranteed_count=len(kept_guaranteed),
-            items=kept, global_revision=search_res["global_revision"], elapsed_ms=elapsed_ms,
-        )
-        return {
-            "paused": False, "tier": search_res["tier"], "degraded": search_res["degraded"],
-            "reason": search_res["reason"], "mmr_applied": search_res.get("mmr_applied", False),
-            "adaptive_dropped": int(search_res.get("adaptive_dropped", 0)),
-            "trace_id": trace_id, "budget": budget, "global_revision": search_res["global_revision"],
-            "elapsed_ms": elapsed_ms, "pinned_system": "\n".join(pinned_lines),
-            "dynamic_packet": f"<memory-recall>\n{chr(10).join(lines)}\n</memory-recall>" if kept else "",
-            "guaranteed_items": kept_guaranteed,
-            "items": kept,
-        }
