@@ -214,18 +214,19 @@ Tested on compound queries containing 3× near-duplicate paraphrases + distinct 
 > First time setting up MCP or local AI memory? Follow the step-by-step **[Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md)** ([中文版](docs/BEGINNER_GUIDE.zh-CN.md)). For daily operations, all 7 WebUI tabs, CLI flags, and 16 MCP tools, see the **[Full User Manual](docs/USER_MANUAL.md)** ([完整操作手册](docs/USER_MANUAL.zh-CN.md)).
 
 ```bash
-# 1. Clone and start loopback daemon (Python 3.11+, zero pip install required)
+# 1. Clone and launch as a full Desktop App (Python 3.11+, zero pip install required)
 git clone https://github.com/Krittof/SynapseVault.git
 cd SynapseVault
-python -m llm_memory.clients.cli daemon --port 8775
+python -m llm_memory.clients.cli app shortcut install   # creates Desktop shortcut with custom icon
+python -m llm_memory.clients.cli app launch             # starts daemon + system tray + isolated app window
 
-# 2. In a second terminal, fetch your local admin token
+# 2. Fetch your local admin token (paste once into the console)
 python -m llm_memory.clients.cli token bootstrap
 ```
 
-3. Open **`http://127.0.0.1:8775/`**, paste the `lm2_...` token, open **Agent Mounts**, choose **Mode A / Mode B / Mode A+B**, click **Connect**, and paste the auto-filled snippet into your Agent.
+3. Sign in with the `lm2_...` token, open **Agent Mounts**, choose **Mode A / Mode B / Mode A+B**, click **Connect**, and paste the auto-filled snippet into your Agent.
 
-> **Where is the Management UI?** The built-in Web Console lives in [`ui/web-console/`](ui/web-console/) and is served automatically at **`http://127.0.0.1:8775/`** whenever the daemon runs (zero build, no Node.js required; do not double-click `index.html` directly). An optional standalone 3D Star Map viewer lives in [`ui/desktop-3d/`](ui/desktop-3d/) (`cd ui/desktop-3d && npm install && npm start`). See [USER_MANUAL.md](docs/USER_MANUAL.md#1-management-ui-locations--how-to-open-them).
+> **Desktop App & Isolated Window (`v2.4+`)**: Clicking the **SynapseVault** Desktop shortcut (or system tray icon on Windows) auto-starts the daemon if stopped, keeps a zero-dependency system tray guard running (right-click -> **Quit Completely** cleanly stops both daemon and tray), and opens the Web Console (`http://127.0.0.1:8775/`) in an **isolated standalone app window** (auto-detecting Edge / Chrome / Brave / Vivaldi / Chromium with a separate `webui-profile-<browser>` directory — zero personal browser accounts, bookmarks, or extensions; falls back to your default browser if none are installed). You can also toggle the Desktop shortcut anytime in **Settings -> Startup, Desktop Shortcut & Background Daemon**. An optional standalone 3D Star Map viewer lives in [`ui/desktop-3d/`](ui/desktop-3d/) (`cd ui/desktop-3d && npm install && npm start`). See [USER_MANUAL.md](docs/USER_MANUAL.md#1-management-ui-locations--how-to-open-them).
 
 ---
 
@@ -267,7 +268,7 @@ Help me deploy and mount SynapseVault (https://github.com/Krittof/SynapseVault) 
 
 1. **Environment check**: Verify Python >= 3.11 (`python --version` or `python3 --version`) and capture the absolute path of the Python executable.
 2. **Clone & verify**: Clone `https://github.com/Krittof/SynapseVault.git` into a dedicated folder (do not scatter files into system directories), then run `python -m unittest discover -s tests/v2 -v` to confirm all tests pass.
-3. **Start loopback daemon**: Check if `http://127.0.0.1:8775/v1/health` is already live. If not, start the loopback daemon (`python -m llm_memory.clients.cli daemon --port 8775`, or register auto-start via `deploy/install.ps1` on Windows / `deploy/install.sh` on Linux/macOS after asking me).
+3. **Start loopback daemon & create Desktop shortcut**: Check if `http://127.0.0.1:8775/v1/health` is already live. If not, start the loopback daemon (`python -m llm_memory.clients.cli daemon --port 8775`, or `python -m llm_memory.clients.cli app launch --no-browser` on Windows to also start the system tray guard). Install the **Desktop shortcut** (`python -m llm_memory.clients.cli app shortcut install` — custom icon, zero console flash, opens in an isolated Edge/Chrome/Brave/Vivaldi/Chromium app window with no personal browser account data, plus system tray guard with clean quit), and ask me whether to enable login autostart (`python -m llm_memory.clients.cli autostart enable`).
 4. **Issue least-privilege token**: Issue a scoped token for THIS client (`python -m llm_memory.clients.cli token issue --role contributor --client <client-name> --machine local --scopes "*"`; add `--allow-dsh-host` if mounting `dsh`). Never echo raw tokens back in chat logs unnecessarily.
 5. **Non-destructive mount**: Back up my existing client config before editing, then **merge** (never overwrite other MCP servers or settings!) the SynapseVault config using absolute paths for both `python` and `PYTHONPATH`:
    - Choose my preferred mode (ask me first if unclear): **Mode A** (Auto-Inject hook via `hook-inject` / `dsh` host bridge), **Mode B** (Standard MCP `llm_memory.clients.mcp_stdio`), or **Mode A + B** (recommended).

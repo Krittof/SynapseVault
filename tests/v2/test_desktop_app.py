@@ -126,8 +126,9 @@ class TestDesktopApp(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             data_dir = Path(td)
             with (
+                mock.patch("llm_memory.clients.desktop_app.focus_existing_console_window", return_value=False),
                 mock.patch("llm_memory.clients.desktop_app.find_app_browser", return_value=("chrome", "/fake/chrome")),
-                mock.patch("llm_memory.clients.desktop_app._spawn_detached") as m_spawn,
+                mock.patch("llm_memory.clients.desktop_app._spawn_gui") as m_spawn,
             ):
                 res = open_console_window("http://127.0.0.1:8775/", data_dir=data_dir)
                 self.assertTrue(res["opened"])
@@ -136,9 +137,18 @@ class TestDesktopApp(unittest.TestCase):
                 cmd = m_spawn.call_args[0][0]
                 self.assertEqual(cmd[0], "/fake/chrome")
                 self.assertIn("--app=http://127.0.0.1:8775/", cmd)
-                self.assertIn(f"--user-data-dir={data_dir.resolve() / 'webui-profile'}", cmd)
+                self.assertIn(f"--user-data-dir={data_dir.resolve() / 'webui-profile-chrome'}", cmd)
                 self.assertIn("--disable-sync", cmd)
                 self.assertIn("--disable-extensions", cmd)
+
+            if os.name == "nt":
+                with (
+                    mock.patch("llm_memory.clients.desktop_app.focus_existing_console_window", return_value=True),
+                    mock.patch("llm_memory.clients.desktop_app._spawn_gui") as m_spawn2,
+                ):
+                    res2 = open_console_window("http://127.0.0.1:8775/", data_dir=data_dir)
+                    self.assertEqual(res2["mode"], "focused_existing")
+                    m_spawn2.assert_not_called()
 
     def test_daemon_shutdown_rbac_and_static_favicon(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -166,6 +176,14 @@ class TestDesktopApp(unittest.TestCase):
                 payload = json.loads(raw.decode("utf-8"))
                 self.assertTrue(payload["ok"])
                 self.assertFalse(payload["data"]["stopping"])  # embedded mode (_allow_restart=False)
+
+                code, _, _ = _http_req(f"{origin}/v1/config/shortcut", token=contrib_tok)
+                self.assertEqual(code, 403)
+                code, raw, _ = _http_req(f"{origin}/v1/config/shortcut", token=admin_tok)
+                self.assertEqual(code, 200)
+                sc_payload = json.loads(raw.decode("utf-8"))
+                self.assertTrue(sc_payload["ok"])
+                self.assertIn("installed", sc_payload["data"])
             finally:
                 srv.shutdown()
                 srv.shutdown_clean()

@@ -205,18 +205,19 @@ flowchart TD
 > 第一次接触 MCP 或本地记忆库？强烈推荐先看 **[新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md)**；日常运维、管理面板 7 个页面、完整 CLI/MCP 手册与排障速查请看 **[完整操作手册](docs/USER_MANUAL.zh-CN.md)**。
 
 ```bash
-# 第 1 步：克隆并启动本地守护进程（需要 Python 3.11+，无需 pip install）
+# 第 1 步：克隆并一键安装桌面应用快捷方式与启动（需要 Python 3.11+，无需 pip install）
 git clone https://github.com/Krittof/SynapseVault.git
 cd SynapseVault
-python -m llm_memory.clients.cli daemon --port 8775
+python -m llm_memory.clients.cli app shortcut install   # 创建带专属图标的桌面快捷方式（无黑框）
+python -m llm_memory.clients.cli app launch             # 自动启动守护进程 + 托盘守护 + 独立隔离窗口
 
-# 第 2 步：另开终端获取本机管理员 Token
+# 第 2 步：获取本机管理员 Token（首次在面板粘贴并勾选记住即可）
 python -m llm_memory.clients.cli token bootstrap
 ```
 
-**第 3 步**：浏览器打开 **`http://127.0.0.1:8775/`** 粘贴 `lm2_...` 令牌登录，在 **「Agent 挂载」** 选好接入模式（方式 A / 方式 B / A+B）后点 **「一键接入」** 复制配置即可。
+**第 3 步**：在自动弹出的独立控制台窗口中粘贴 `lm2_...` 令牌登录，在 **「Agent 挂载」** 选好接入模式（方式 A / 方式 B / A+B）后点 **「一键接入」** 复制配置即可。
 
-> **管理面板 UI 在哪里？** 内置 Web 管理台源码位于 [`ui/web-console/`](ui/web-console/)，只要启动守护进程就会自动托管在 **`http://127.0.0.1:8775/`**（零构建、无需 Node.js，不要直接双击 `index.html` 打开）；另有可选独立 3D 记忆星图桌面端位于 [`ui/desktop-3d/`](ui/desktop-3d/)（`cd ui/desktop-3d && npm install && npm start`）。详见 [完整操作手册 §1](docs/USER_MANUAL.zh-CN.md#1-管理面板-ui-位置与打开方式)。
+> **桌面应用、独立隔离窗口与托盘守护（`v2.4+`）**：双击桌面 **SynapseVault** 快捷方式（或 Windows 右下角系统托盘图标）会自动启动守护进程并拉起独立隔离窗口（自动按 Edge → Chrome → Brave → Vivaldi → Chromium 探测，使用独立 `webui-profile-<browser>` 目录，**零个人浏览器账号/书签/扩展信息**，均未安装时自动回退到默认浏览器）；托盘右键菜单支持暂停/恢复注入、重启服务及 **「彻底关闭记忆库」**。也可随时在面板 **设置 → 开机自启、桌面快捷方式与后台常驻** 中一键创建/移除桌面快捷方式。另有可选独立 3D 记忆星图桌面端位于 [`ui/desktop-3d/`](ui/desktop-3d/)（`cd ui/desktop-3d && npm install && npm start`）。详见 [完整操作手册 §1](docs/USER_MANUAL.zh-CN.md#1-管理面板-ui-位置与打开方式)。
 
 ---
 
@@ -258,7 +259,7 @@ python -m llm_memory.clients.cli budget show
 
 1. **检查环境**：确认本机 Python >= 3.11（`python --version` 或 `python3 --version`），并记录该 Python 可执行文件的**绝对路径**。
 2. **拉取并自检**：将 `https://github.com/Krittof/SynapseVault.git` 克隆到一个独立项目目录（不要散落在系统目录），运行 `python -m unittest discover -s tests/v2 -v` 确认全部测试通过。
-3. **启动本地回环服务**：先检查 `http://127.0.0.1:8775/v1/health` 是否已在运行；若未运行，启动本地守护进程（`python -m llm_memory.clients.cli daemon --port 8775`），并询问我是否需要用 `deploy/install.ps1`（Windows）或 `deploy/install.sh`（Linux/macOS）注册开机静默自启。
+3. **启动本地服务并创建桌面快捷方式**：先检查 `http://127.0.0.1:8775/v1/health` 是否已在运行；若未运行，启动本地守护进程（Windows 推荐 `python -m llm_memory.clients.cli app launch --no-browser` 以同时拉起系统托盘守护，或 `python -m llm_memory.clients.cli daemon --port 8775`）。同时执行 `python -m llm_memory.clients.cli app shortcut install` 为我创建带专属图标的**桌面快捷方式**（双击无黑框、以独立隔离窗口打开面板且不含个人浏览器账号信息，托盘右键可彻底关闭），并询问我是否需要开启开机静默自启（`python -m llm_memory.clients.cli autostart enable`）。
 4. **签发最小权限令牌**：为当前客户端签发专用 Scoped Token（`python -m llm_memory.clients.cli token issue --role contributor --client <当前客户端名> --machine local --scopes "*"`；若是 `dsh` 方式 A 则加 `--allow-dsh-host`）。注意不要在总结输出中明文泄露密钥。
 5. **无损合并挂载配置**：修改客户端配置文件前**先自动备份原文件**，务必采用**合并（merge）而非覆盖**（绝不能清掉我原有的其他 MCP 工具或配置），且 `command` 与 `PYTHONPATH` 均填写**绝对路径**：
    - 先询问我选择哪种接入模式：**方式 A**（每轮自动注入：`hook-inject` / `dsh` 宿主桥）、**方式 B**（标准 MCP 工具 `llm_memory.clients.mcp_stdio`）或 **方式 A + B 同时启用（推荐）**；

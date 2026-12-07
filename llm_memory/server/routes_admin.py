@@ -414,6 +414,26 @@ def handle_admin_route(ctx: RequestContext) -> RouteResult:
         res = set_autostart(body["enabled"], data_dir=store.db_path.parent, host=str(host), port=int(port))
         return 200, {"ok": True, "data": res}
 
+    if path == "/v1/config/shortcut" and method == "GET":
+        tokens.authorize(tok, "governance_manage")
+        from ..core.shortcut import shortcut_status
+
+        return 200, {"ok": True, "data": shortcut_status()}
+
+    if path == "/v1/config/shortcut" and method in ("PUT", "POST"):
+        tokens.authorize(tok, "governance_manage")
+        from ..core.shortcut import install_desktop_shortcut, uninstall_desktop_shortcut
+
+        body = ctx.read_json()
+        if "installed" not in body or type(body["installed"]) is not bool:
+            raise ValueError("installed (boolean) is required")
+        host, port = s.server_address[:2]
+        if body["installed"]:
+            res = install_desktop_shortcut(store.db_path.parent, host=str(host), port=int(port))
+        else:
+            res = uninstall_desktop_shortcut()
+        return 200, {"ok": True, "data": res}
+
     if path == "/v1/config/automation" and method == "GET":
         tokens.authorize(tok, "embedding_config")
         return 200, {"ok": True, "data": s.automation.public_config()}

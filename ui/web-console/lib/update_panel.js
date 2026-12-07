@@ -329,7 +329,9 @@ export function buildAutostartCard() {
   const statusPill = el('span', { className: 'pill', text: zh ? '检测中...' : 'Checking...' });
   const pathEl = el('p', { className: 'muted', style: 'margin:6px 0 0;font-size:12px;word-break:break-all;' });
   const toggleBtn = el('button', { className: 'btn btn-sm btn-primary', text: zh ? '开启开机自启' : 'Enable Autostart' });
+  const shortcutBtn = el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '创建桌面快捷方式' : 'Create Desktop Shortcut' });
   let curEnabled = false;
+  let curShortcut = false;
 
   const renderState = (info) => {
     curEnabled = Boolean(info?.enabled);
@@ -342,6 +344,14 @@ export function buildAutostartCard() {
       ? (zh ? '关闭开机自启' : 'Disable Autostart')
       : (zh ? '一键开启开机自启' : 'Enable Autostart');
     pathEl.textContent = info?.path ? `${zh ? '启动项路径：' : 'Startup entry: '}${info.path}` : '';
+  };
+
+  const renderShortcut = (info) => {
+    curShortcut = Boolean(info?.installed);
+    shortcutBtn.textContent = curShortcut
+      ? (zh ? '✓ 桌面快捷方式（点击移除）' : '✓ Desktop Shortcut (Remove)')
+      : (zh ? '创建桌面快捷方式' : 'Create Desktop Shortcut');
+    shortcutBtn.title = info?.path || '';
   };
 
   toggleBtn.addEventListener('click', async () => {
@@ -360,27 +370,48 @@ export function buildAutostartCard() {
     }
   });
 
+  shortcutBtn.addEventListener('click', async () => {
+    shortcutBtn.disabled = true;
+    try {
+      const next = !curShortcut;
+      const res = await state.api.request('PUT', '/v1/config/shortcut', { installed: next });
+      renderShortcut(res);
+      showToast(next
+        ? (zh ? `已创建桌面快捷方式（独立无痕窗口 + 系统托盘）：${res.path || ''}` : `Desktop shortcut created: ${res.path || ''}`)
+        : (zh ? '已移除桌面快捷方式' : 'Desktop shortcut removed'));
+    } catch (e) {
+      showToast(friendlyError(e));
+    } finally {
+      shortcutBtn.disabled = false;
+    }
+  });
+
   const load = async () => {
     try {
-      const info = await state.api.request('GET', '/v1/config/autostart');
+      const [info, sc] = await Promise.all([
+        state.api.request('GET', '/v1/config/autostart'),
+        state.api.request('GET', '/v1/config/shortcut').catch(() => null),
+      ]);
       renderState(info);
+      if (sc) renderShortcut(sc);
     } catch (e) {
       pathEl.textContent = friendlyError(e);
     }
   };
 
   card.append(
-    el('h3', { text: zh ? '开机自启与后台常驻（保持 Web 控制台与定时自动整理随时就绪）' : 'Startup & Background Daemon (Keeps Console & Auto-Curator Ready)' }),
+    el('h3', { text: zh ? '开机自启、桌面快捷方式与后台常驻' : 'Startup, Desktop Shortcut & Background Daemon' }),
     el('div', {
       className: 'hint-box',
       style: 'margin:0 0 10px;border-color:rgba(251,191,36,0.5);color:var(--warn);font-size:13px;line-height:1.55;',
       text: zh
-        ? '💡 说明：v2.2+ 的 MCP / CLI / Hook 已支持守护进程停机时安全鉴权并直连本地 SQLite 离线兜底；但开启开机自启可让 Web 控制台、定时增量监听与自动整理、以及毫秒级热召回在登录后随时就绪（仅占 ~17–25 MB 内存、0 显存，无需管理员权限）。'
-        : '💡 Note: v2.2+ MCP/CLI/hooks fall back to authenticated direct SQLite access offline when the daemon is stopped, while enabling autostart keeps the Web Console, background watcher/curator, and warm recall ready at login (~17–25 MB RAM, 0 VRAM, no admin required).',
+        ? '💡 说明：v2.2+ 的 MCP / CLI / Hook 已支持守护进程停机时安全鉴权并直连本地 SQLite 离线兜底；开启开机自启与桌面快捷方式可获得完整桌面应用体验（独立无个人信息窗口 + Windows 右下角托盘守护，右键可彻底关闭，仅占 ~17–25 MB 内存、0 显存，无需管理员权限）。'
+        : '💡 Note: v2.2+ MCP/CLI/hooks fall back to authenticated direct SQLite access offline when stopped, while autostart + Desktop shortcut give a full desktop app experience (isolated profile window + Windows system tray guard with clean quit, ~17–25 MB RAM, 0 VRAM, no admin required).',
     }),
     el('div', { className: 'row-between', style: 'flex-wrap:wrap;gap:8px;' }, [
       statusPill,
-      el('div', { className: 'row', style: 'gap:8px;' }, [
+      el('div', { className: 'row', style: 'gap:8px;flex-wrap:wrap;' }, [
+        shortcutBtn,
         el('button', {
           type: 'button',
           className: 'btn btn-sm',

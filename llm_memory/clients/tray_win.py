@@ -150,6 +150,20 @@ if os.name == "nt":
         ctypes.c_int, wintypes.HWND, wintypes.LPVOID,
     ]
     _user32.TrackPopupMenu.restype = wintypes.BOOL
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
+    _user32.EnumWindows.argtypes = [WNDENUMPROC, LPARAM]
+    _user32.EnumWindows.restype = wintypes.BOOL
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.IsWindowVisible.restype = wintypes.BOOL
+    _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextLengthW.restype = ctypes.c_int
+    _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _user32.GetWindowTextW.restype = ctypes.c_int
+    _user32.IsIconic.argtypes = [wintypes.HWND]
+    _user32.IsIconic.restype = wintypes.BOOL
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.ShowWindow.restype = wintypes.BOOL
+    SW_RESTORE = 9
     _shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
     _shell32.Shell_NotifyIconW.restype = wintypes.BOOL
 
@@ -174,6 +188,37 @@ def is_tray_running(data_dir: Path) -> bool:
         _kernel32.CloseHandle(handle)
         return True
     return False
+
+
+def focus_existing_console_window(title_prefix: str = "SynapseVault ·") -> bool:
+    """If a visible SynapseVault console window is already open on Windows, restore & focus it."""
+    if os.name != "nt":
+        return False
+    matched: list[Any] = []
+
+    def _cb(hwnd: Any, _lparam: int) -> bool:
+        if not _user32.IsWindowVisible(hwnd):
+            return True
+        n = _user32.GetWindowTextLengthW(hwnd)
+        if n <= 0 or n > 256:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        _user32.GetWindowTextW(hwnd, buf, n + 1)
+        title = buf.value
+        if title.startswith(title_prefix):
+            matched.append(hwnd)
+            return False
+        return True
+
+    cb = WNDENUMPROC(_cb)
+    _user32.EnumWindows(cb, 0)
+    if not matched:
+        return False
+    hwnd = matched[0]
+    if _user32.IsIconic(hwnd):
+        _user32.ShowWindow(hwnd, SW_RESTORE)
+    _user32.SetForegroundWindow(hwnd)
+    return True
 
 
 class WindowsTrayGuard:
