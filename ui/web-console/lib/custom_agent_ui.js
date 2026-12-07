@@ -8,6 +8,45 @@
 import { el, showToast } from './api.js';
 
 export const CUSTOM_QUICK_PICKS = ['trae', 'qoder', 'minimax-code', 'dumate', 'qwen-office', 'windsurf', 'kiro'];
+
+export function agentActivationHint(agentId, cfgPath, writtenNow, canAuto, zh) {
+  if (writtenNow) {
+    const byAgent = {
+      antigravity: zh
+        ? `已写入 ${cfgPath}；请在 Antigravity「自定义 → 插件」启用 SynapseVault 并重启，自动握手变绿`
+        : `Written to ${cfgPath}; enable SynapseVault in Antigravity Customizations -> Plugins & restart to go Live`,
+      workbuddy: zh
+        ? `已写入 ${cfgPath}；请在 WorkBuddy「自定义连接器」点一次「信任」并重启，自动握手变绿`
+        : `Written to ${cfgPath}; click Trust once in WorkBuddy Custom Connectors & restart to go Live`,
+      dsh: zh
+        ? `已写入 ${cfgPath}；请重启 DeepSeek Harness（桌面端需确保 desktop profile 已写入）并对话一次即变绿`
+        : `Written to ${cfgPath}; restart DeepSeek Harness (ensure desktop profile is synced) & send 1 turn to go Live`,
+      cursor: zh
+        ? `已写入 ${cfgPath}；请重启 Cursor（方式 A+B 同步启用自动注入），自动握手变绿`
+        : `Written to ${cfgPath}; restart Cursor to auto-handshake Live`,
+      claude: zh
+        ? `已写入 ${cfgPath}；请重启 Claude Code / Desktop，自动握手变绿`
+        : `Written to ${cfgPath}; restart Claude Code / Desktop to auto-handshake Live`,
+      codex: zh
+        ? `已写入 ${cfgPath}；请新开 Codex 会话，自动握手变绿`
+        : `Written to ${cfgPath}; start a new Codex session to auto-handshake Live`,
+    };
+    return byAgent[agentId] || (zh ? `已写入 ${cfgPath}；重启该软件后自动握手变绿` : `Written to ${cfgPath}; restart app to auto-handshake Live`);
+  }
+  if (agentId === 'doubao') {
+    return zh
+      ? '密钥已签发，点「权限 / 配置 ▾」按步骤在豆包「插件 → 新建自定义连接器 (STDIO)」填入并保存即可变绿'
+      : 'Token issued — open Settings & add Custom Connector (STDIO) in Doubao Plugins to go Live';
+  }
+  if (canAuto) {
+    return zh
+      ? '密钥已签发，点「权限 / 配置 ▾」一键写入配置并重启即可永久生效'
+      : 'Token issued — open Settings -> Auto-Write Config & restart to activate';
+  }
+  return zh
+    ? '密钥已签发，点「权限 / 配置 ▾」复制纯 JSON 粘贴到客户端 MCP 设置（或用 AI 一句话部署），重启自动变绿'
+    : 'Token issued — open Settings -> copy Block 1 JSON (or use AI 1-Line Deploy) & restart to go Live';
+}
 const SLUG_RE = /^[a-z][a-z0-9_-]{1,47}$/;
 const RESERVED_SLUGS = new Set(['all', 'custom', 'default', 'admin', 'local-admin', 'manual', 'cli', 'unknown', 'mcp-offline']);
 

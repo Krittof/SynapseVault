@@ -5,7 +5,7 @@
  */
 import { copyText, el, friendlyError, helpIcon, showToast, state, t } from '../lib/api.js';
 import { AUTO_INSTALLABLE_AGENTS, buildAgentHistorySection, buildAgentSettingsAndConfig } from '../lib/agent_drawers.js';
-import { buildCustomAgentCreatorBar } from '../lib/custom_agent_ui.js';
+import { agentActivationHint, buildCustomAgentCreatorBar } from '../lib/custom_agent_ui.js';
 
 const PRESET_AGENTS = [
   { id: 'antigravity', label: 'Antigravity', clients: ['antigravity'], defaultRole: 'contributor', allowDshHost: false, format: 'json', defaultMode: 'both', descZh: '支持方式 A 自动注入/规则 · 方式 B 标准 MCP', descEn: 'Mode A Auto-Inject/Rules · Mode B MCP' },
@@ -318,11 +318,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
             ? `${roleShort(latestTok.role, zh)} · ${scopesSummary(latestTok.allowed_scopes, wsByScope, zh)} · ${
                 isVerifiedLive
                   ? (zh ? `最近通信 ${liveTok.last_used_at}` : `Last seen ${liveTok.last_used_at}`)
-                  : writtenNow
-                    ? (zh ? `配置已写入 ${cfgPath}，重启该软件后自动握手变为「● 已生效」` : `Config written to ${cfgPath}; restart app to auto-handshake Live`)
-                    : canAuto
-                      ? (zh ? '密钥已签发，点「权限 / 配置 ▾」一键写入或粘贴配置后重启即可生效' : 'Token issued — auto-write or paste config & restart to activate')
-                      : (zh ? '密钥已签发，点「权限 / 配置 ▾」复制纯 JSON 粘贴到客户端 MCP 设置，重启后自动变绿' : 'Token issued — copy Block 1 JSON into client MCP settings & restart to go Live')
+                  : agentActivationHint(ag.id, cfgPath, writtenNow, canAuto, zh)
               }`
             : (zh ? ag.descZh : ag.descEn);
         };
@@ -506,13 +502,6 @@ export async function renderAgentsView(root, { refreshStatus }) {
 
   mountCard.append(
     el('h3', {}, [t('agents.title'), helpIcon('agents')]),
-    el('div', {
-      className: 'hint-box',
-      style: 'margin:6px 0 8px;font-size:12px;',
-      text: zh
-        ? '💡 首次启用与常驻说明：SynapseVault 为独立本地服务，每个客户端只需首次接入一次（写入/粘贴配置并重启；Antigravity 需在插件页首次点「启用」，WorkBuddy 需在自定义连接器首次点「信任」）。配合开启「开机后台自启」，之后开关机均永久保持生效，重启客户端即自动握手变绿。'
-        : '💡 One-time setup & always-on: SynapseVault runs as an independent local daemon — connect each client once (write/paste config & restart; click Enable once in Antigravity Plugins or Trust once in WorkBuddy Custom Connectors). With Background Autostart enabled, it stays active across reboots and auto-handshakes Live on startup.',
-    }),
     el('p', { className: 'muted', text: zh ? '每个 Agent 下已归类好自己的历史会话（默认收起）：勾选「全部历史会话」无需展开即可一键导入，想单挑时再点「按条挑选会话」。严格只读，绝不改动原软件文件。' : t('agents.subtitle'), style: 'margin-top:0;' }),
     toolbarRow,
     rootsAcc,
