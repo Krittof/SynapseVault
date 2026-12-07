@@ -296,6 +296,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
 
         let statusPillEl = null;
         const subInfoEl = el('div', { className: 'muted' });
+        const actionHintEl = el('div', { className: 'hidden' });
         const syncLiveBadges = (writtenNow, writtenPath) => {
           const cfgPath = writtenPath || (installInfo && installInfo.target_path) || '';
           if (statusPillEl) {
@@ -315,12 +316,20 @@ export async function renderAgentsView(root, { refreshStatus }) {
           }
           const canAuto = AUTO_INSTALLABLE_AGENTS.has(ag.id);
           subInfoEl.textContent = hasCredential
-            ? `${roleShort(latestTok.role, zh)} · ${scopesSummary(latestTok.allowed_scopes, wsByScope, zh)} · ${
-                isVerifiedLive
-                  ? (zh ? `最近通信 ${liveTok.last_used_at}` : `Last seen ${liveTok.last_used_at}`)
-                  : agentActivationHint(ag.id, cfgPath, writtenNow, canAuto, zh)
+            ? `${roleShort(latestTok.role, zh)} · ${scopesSummary(latestTok.allowed_scopes, wsByScope, zh)}${
+                isVerifiedLive ? ` · ${zh ? `最近通信 ${liveTok.last_used_at}` : `Last seen ${liveTok.last_used_at}`}` : ''
               }`
             : (zh ? ag.descZh : ag.descEn);
+          if (hasCredential && isMounted && !isVerifiedLive) {
+            const accent = writtenNow ? '#38bdf8' : '#f59e0b';
+            const bg = writtenNow ? 'rgba(56,189,248,0.12)' : 'rgba(245,158,11,0.12)';
+            actionHintEl.className = '';
+            actionHintEl.style.cssText = `margin-top:5px;padding:5px 9px;border-radius:6px;font-size:12px;font-weight:500;border-left:3px solid ${accent};background:${bg};color:var(--text);`;
+            actionHintEl.textContent = `${zh ? '👉 下一步：' : '👉 Next: '}${agentActivationHint(ag.id, cfgPath, writtenNow, canAuto, zh)}`;
+          } else {
+            actionHintEl.className = 'hidden';
+            actionHintEl.textContent = '';
+          }
         };
 
         let curWrittenState = isWrittenOnDisk;
@@ -456,7 +465,7 @@ export async function renderAgentsView(root, { refreshStatus }) {
 
         const rowBox = el('div', { className: `agent-row${hasCredential && !isMounted ? ' unmounted' : ''}` }, [
           el('div', { className: 'row-between' }, [
-            el('div', {}, [el('strong', { text: ag.label }), subInfoEl]),
+            el('div', {}, [el('strong', { text: ag.label }), subInfoEl, actionHintEl]),
             rightControls,
           ]),
         ]);
