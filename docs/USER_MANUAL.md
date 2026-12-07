@@ -18,17 +18,21 @@ SynapseVault ships with **two local-only management interfaces** bound strictly 
 ### 1.1 Built-In Web Console UI (Default — Recommended)
 - **Source location**: `ui/web-console/` (`index.html`, `app.js`, and 7 native ES module views under `ui/web-console/views/` — **zero build step, no Node.js required**).
 - **How it is served**: Automatically served by the Python loopback daemon; you do **not** run a separate frontend server.
-- **How to open**:
-  1. Start the local daemon (skip if already registered as a login auto-start service):
+- **Preferred Way to Open (Desktop App Shortcut + System Tray — Recommended)**:
+  1. **First-time setup** (creates the Desktop shortcut with the custom SynapseVault icon, starts the daemon + Windows system tray guard, and opens an isolated standalone app window with zero personal browser account data):
      ```bash
-     python -m llm_memory.clients.cli daemon --port 8775
-     ```
-  2. In a second terminal, fetch the local bootstrap admin token (`lm2_...`):
-     ```bash
+     python -m llm_memory.clients.cli app shortcut install
+     python -m llm_memory.clients.cli app launch
      python -m llm_memory.clients.cli token bootstrap
      ```
-  3. Open **`http://127.0.0.1:8775/`** in any browser (replace `8775` if you started with a custom `--port`), paste the `lm2_...` token, and click **Connect**.
-  4. Use the top-right buttons anytime to toggle **English / 中文** or open **`? Quick Guide`**.
+     *(If you opened `http://127.0.0.1:8775/` manually on first launch, the login modal also has **"Create Desktop shortcut"** checked by default, or you can toggle it anytime under **Settings -> Startup, Desktop Shortcut & Background Daemon**.)*
+  2. **Every day afterwards (replaces terminal commands & browser URLs)**:
+     - Simply **double-click the `SynapseVault` Desktop shortcut** (or click the **SynapseVault** icon in the Windows system tray).
+     - If the daemon is stopped, it starts automatically with zero black console window; if already running, it focuses the existing isolated app window (auto-detecting Edge → Chrome → Brave → Vivaldi → Chromium, falling back to your default browser).
+     - Closing the window only closes the UI; right-click the system tray icon -> **Quit Completely** to cleanly stop both the daemon and the tray.
+- **Alternative (Manual Browser Tab)**:
+  - Run `python -m llm_memory.clients.cli daemon --port 8775`, fetch the token with `python -m llm_memory.clients.cli token bootstrap`, and open `http://127.0.0.1:8775/` in any browser.
+  - Use the top-right buttons anytime to toggle **English / 中文** or open **`? Quick Guide`**.
 
 #### Web Console 7-Tab & Sidebar Overview
 

@@ -18,17 +18,21 @@ SynapseVault 提供 **两套本地管理界面**，全部仅连接本机 `127.0.
 ### 1.1 内置网页管理面板（Web Console UI — 推荐主力）
 - **源码位置**：仓库目录 `ui/web-console/`（入口 `index.html` + `app.js` + `views/*.js` 7 个原生 ES 模块，**零构建、无需安装 Node.js**）。
 - **托管机制**：由 Python 守护进程自动托管静态资源，**不需要单独启动前端服务**。
-- **打开步骤**：
-  1. 启动本地守护进程（若已注册开机自启则跳过）：
+- **首选打开方式：桌面快捷方式 + 系统托盘守护（首次配好后完全替代命令行与浏览器输网址）**：
+  1. **首次初始化**（创建带专属图标的桌面快捷方式，自动启动守护进程与 Windows 托盘，并弹出零个人浏览器账号信息的独立隔离窗口）：
      ```bash
-     python -m llm_memory.clients.cli daemon --port 8775
-     ```
-  2. 在另一终端获取本机管理员令牌（`lm2_...`）：
-     ```bash
+     python -m llm_memory.clients.cli app shortcut install
+     python -m llm_memory.clients.cli app launch
      python -m llm_memory.clients.cli token bootstrap
      ```
-  3. 浏览器打开 **`http://127.0.0.1:8775/`**（若自定义了 `--port`，替换端口号），粘贴 `lm2_...` 令牌并点 **「连接守护进程」**。
-  4. 右上角支持一键切换 **中文 / English** 与随时打开 **「? 新手引导」**。
+     *（如果你是先手动打开 `http://127.0.0.1:8775/` 登录的，首次登录弹窗也已默认勾选 **「同时创建桌面快捷方式」**；也可随时在 **设置 → 开机自启、桌面快捷方式与后台常驻** 中一键创建或移除。）*
+  2. **之后日常使用（彻底告别黑框与敲命令）**：
+     - 直接**双击桌面 `SynapseVault` 图标**（或左键点击 Windows 右下角系统托盘图标）即可；
+     - 若守护进程未运行会自动静默拉起，若已打开面板会直接置顶已有独立窗口（按 Edge → Chrome → Brave → Vivaldi → Chromium 自动探测并使用独立 `webui-profile-<browser>` 目录，均未安装时回退到系统默认浏览器）；
+     - 关闭独立窗口仅关闭界面、不中断后台记忆服务；如需彻底退出，右键托盘图标点击 **「彻底关闭记忆库」** 即可干净关闭守护进程与托盘。
+- **备选方式（手动命令行 + 普通浏览器）**：
+  - 执行 `python -m llm_memory.clients.cli daemon --port 8775`，再运行 `python -m llm_memory.clients.cli token bootstrap` 获取 `lm2_...` 令牌，浏览器访问 **`http://127.0.0.1:8775/`** 登录即可。
+  - 右上角支持一键切换 **中文 / English** 与随时打开 **「? 新手引导」**。
 
 #### Web 管理面板 7 大标签页与侧边栏速览
 

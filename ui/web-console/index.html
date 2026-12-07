@@ -85,6 +85,10 @@
           <input type="checkbox" id="authAutostartChk" checked />
           <strong id="authAutostartLabel" style="font-size:13px;">同时开启开机后台自启（免管理员、无黑框）</strong>
         </label>
+        <label class="row" style="cursor:pointer;margin-bottom:6px;">
+          <input type="checkbox" id="authShortcutChk" checked />
+          <strong id="authShortcutLabel" style="font-size:13px;">同时创建桌面快捷方式（之后直接双击打开独立窗口 + 托盘守护）</strong>
+        </label>
         <div id="authAutostartWarn" style="font-size:12px;color:var(--warn);line-height:1.5;">
           💡 提示：v2.2+ 的 MCP / CLI 已支持停机时自动直连本地 SQLite 离线兜底；但开启开机自启可保持 Web 控制台、定时自动整理与毫秒级热召回随时就绪（仅占 ~17–25 MB 内存、0 显存，推荐开启）。
         </div>

@@ -12,6 +12,7 @@ param(
     [int]$Port = 8775,
     [string]$PythonExe = "python",
     [switch]$RegisterTask,
+    [switch]$NoShortcut,
     [string]$TaskName = "LLMMemoryLocalDaemon"
 )
 
@@ -71,4 +72,9 @@ if ($RegisterTask) {
     Write-Host "[OK] Registered Scheduled Task '$TaskName' (AtLogOn, headless, loopback-only)."
 }
 
-Write-Host "[DONE] Open http://127.0.0.1:$Port after starting the daemon."
+if (-not $NoShortcut) {
+    & $pyPath -m llm_memory.clients.cli --data-dir $DataDir app shortcut install --host 127.0.0.1 --port $Port | Out-Null
+    Write-Host "[OK] Desktop shortcut 'SynapseVault.lnk' installed (double-click to start daemon + tray + isolated console)."
+}
+
+Write-Host "[DONE] Double-click the Desktop 'SynapseVault' icon (or open http://127.0.0.1:$Port after starting the daemon)."
