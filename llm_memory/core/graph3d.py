@@ -111,6 +111,34 @@ def _normalize_series(values: list[float]) -> list[float]:
     return [round((v - lo) / span, 5) for v in values]
 
 
+def _normalize_robust_series(values: list[float]) -> list[float]:
+    """Outlier-resistant P5-P95 + rank-blended normalization so 1 outlier cannot squash 200 nodes into a corner."""
+    n = len(values)
+    if n < 8:
+        return _normalize_series(values)
+    order = sorted(range(n), key=lambda i: values[i])
+    sv = [values[i] for i in order]
+    p5 = sv[max(0, int(0.05 * (n - 1)))]
+    p95 = sv[min(n - 1, int(0.95 * (n - 1)))]
+    span = p95 - p5
+    if span <= 1e-12:
+        return _normalize_series(values)
+    ranks = [0.0] * n
+    for pos, idx in enumerate(order):
+        ranks[idx] = pos / max(1, n - 1)
+    out = [0.0] * n
+    for i, v in enumerate(values):
+        lin = (v - p5) / span
+        if lin < 0.0:
+            lin = max(0.0, 0.04 * math.exp(lin))
+        elif lin > 1.0:
+            lin = min(1.0, 1.0 - 0.04 * math.exp(-(lin - 1.0)))
+        else:
+            lin = 0.04 + 0.92 * lin
+        out[i] = round(0.65 * lin + 0.35 * ranks[i], 5)
+    return out
+
+
 def project_graph_3d(
     store: MemoryStore,
     relations_svc: RelationsService,
@@ -204,7 +232,11 @@ def project_graph_3d(
         })
 
     gov = load_governance(store)
-    norm_by_key = {k: _normalize_series([m[k] for m in raw_metrics]) for k in raw_metrics[0]} if raw_metrics else {}
+    _ROBUST_KEYS = {"semantic_pc1", "semantic_pc2", "semantic_pc3"}
+    norm_by_key = {
+        k: (_normalize_robust_series if k in _ROBUST_KEYS else _normalize_series)([m[k] for m in raw_metrics])
+        for k in raw_metrics[0]
+    } if raw_metrics else {}
     points = []
     for idx, n in enumerate(nodes):
         nm = {k: norm_by_key[k][idx] for k in norm_by_key}

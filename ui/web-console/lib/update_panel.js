@@ -323,22 +323,27 @@ export async function triggerDaemonRestart(btn = null) {
   }
 }
 
+let _cachedAutostartInfo = null;
+let _cachedShortcutInfo = null;
+
 export function buildAutostartCard() {
   const zh = state.lang === 'zh';
   const card = el('div', { className: 'card' });
   const statusPill = el('span', { className: 'pill', text: zh ? '检测中...' : 'Checking...' });
   const pathEl = el('p', { className: 'muted', style: 'margin:6px 0 0;font-size:12px;word-break:break-all;' });
-  const toggleBtn = el('button', { className: 'btn btn-sm btn-primary', text: zh ? '开启开机自启' : 'Enable Autostart' });
-  const shortcutBtn = el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '创建桌面快捷方式' : 'Create Desktop Shortcut' });
+  const toggleBtn = el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '检测中...' : 'Checking...', disabled: true });
+  const shortcutBtn = el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '桌面快捷方式...' : 'Desktop Shortcut...', disabled: true });
   let curEnabled = false;
   let curShortcut = false;
 
   const renderState = (info) => {
+    _cachedAutostartInfo = info;
     curEnabled = Boolean(info?.enabled);
     statusPill.className = curEnabled ? 'pill pill-ok' : 'pill pill-warn';
     statusPill.textContent = curEnabled
       ? (zh ? '✓ 已开启开机自启（后台无窗常驻）' : '✓ Autostart Enabled (headless)')
       : (zh ? '未开启开机自启' : 'Autostart Disabled');
+    toggleBtn.disabled = false;
     toggleBtn.className = curEnabled ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
     toggleBtn.textContent = curEnabled
       ? (zh ? '关闭开机自启' : 'Disable Autostart')
@@ -347,12 +352,17 @@ export function buildAutostartCard() {
   };
 
   const renderShortcut = (info) => {
+    _cachedShortcutInfo = info;
     curShortcut = Boolean(info?.installed);
+    shortcutBtn.disabled = false;
     shortcutBtn.textContent = curShortcut
       ? (zh ? '✓ 桌面快捷方式（点击移除）' : '✓ Desktop Shortcut (Remove)')
       : (zh ? '创建桌面快捷方式' : 'Create Desktop Shortcut');
     shortcutBtn.title = info?.path || '';
   };
+
+  if (_cachedAutostartInfo) renderState(_cachedAutostartInfo);
+  if (_cachedShortcutInfo) renderShortcut(_cachedShortcutInfo);
 
   toggleBtn.addEventListener('click', async () => {
     toggleBtn.disabled = true;
