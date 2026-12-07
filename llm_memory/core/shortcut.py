@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 from pathlib import Path
 import subprocess
@@ -41,15 +42,14 @@ def _resolve_desktop_dir(desktop_dir: Path | None = None, platform_name: str | N
     if desktop_dir is not None:
         return Path(desktop_dir).expanduser().resolve()
     plat = platform_name or ("windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux"))
-    if plat == "windows":
+    if plat == "windows" and os.name == "nt":
+        # Win32 SHGetFolderPathW(CSIDL_DESKTOPDIRECTORY=0x0010): 0ms, zero subprocess, zero console flash
         try:
-            proc = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            out = (proc.stdout or "").strip()
-            if out and Path(out).is_dir():
-                return Path(out)
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(0, 0x0010, 0, 0, buf) == 0 and buf.value:
+                p = Path(buf.value)
+                if p.is_dir():
+                    return p
         except Exception:
             pass
     return Path.home() / "Desktop"
@@ -125,6 +125,7 @@ def install_desktop_shortcut(
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
             env=env, capture_output=True, text=True, timeout=15, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
         if proc.returncode != 0 or not target.is_file():
             raise RuntimeError(f"Failed to create Windows shortcut: {(proc.stderr or proc.stdout).strip()}")
