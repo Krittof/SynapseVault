@@ -18,6 +18,7 @@ from llm_memory.clients.desktop_app import (
     default_png_icon_path,
     install_desktop_shortcut,
     launch_app,
+    open_console_window,
     shortcut_status,
     uninstall_desktop_shortcut,
 )
@@ -108,14 +109,36 @@ class TestDesktopApp(unittest.TestCase):
             with (
                 mock.patch("llm_memory.clients.desktop_app.ensure_daemon_running", return_value={"started": True, "running": True}) as m_d,
                 mock.patch("llm_memory.clients.desktop_app.ensure_tray_running", return_value={"supported": True, "started": True, "running": True}) as m_t,
-                mock.patch("llm_memory.clients.desktop_app.webbrowser.open", return_value=True) as m_open,
+                mock.patch(
+                    "llm_memory.clients.desktop_app.open_console_window",
+                    return_value={"opened": True, "mode": "standalone_app", "browser": "chrome"},
+                ) as m_open,
             ):
                 res = launch_app(data_dir, host="127.0.0.1", port=8775, open_browser=True, with_tray=True)
                 self.assertTrue(res["ok"])
                 self.assertTrue(res["opened"])
+                self.assertEqual(res["window"]["mode"], "standalone_app")
                 m_d.assert_called_once()
                 m_t.assert_called_once()
-                m_open.assert_called_once_with("http://127.0.0.1:8775/")
+                m_open.assert_called_once_with("http://127.0.0.1:8775/", data_dir=data_dir.resolve())
+
+    def test_open_console_window_uses_isolated_profile_and_app_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            data_dir = Path(td)
+            with (
+                mock.patch("llm_memory.clients.desktop_app.find_app_browser", return_value=("chrome", "/fake/chrome")),
+                mock.patch("llm_memory.clients.desktop_app._spawn_detached") as m_spawn,
+            ):
+                res = open_console_window("http://127.0.0.1:8775/", data_dir=data_dir)
+                self.assertTrue(res["opened"])
+                self.assertEqual(res["mode"], "standalone_app")
+                self.assertEqual(res["browser"], "chrome")
+                cmd = m_spawn.call_args[0][0]
+                self.assertEqual(cmd[0], "/fake/chrome")
+                self.assertIn("--app=http://127.0.0.1:8775/", cmd)
+                self.assertIn(f"--user-data-dir={data_dir.resolve() / 'webui-profile'}", cmd)
+                self.assertIn("--disable-sync", cmd)
+                self.assertIn("--disable-extensions", cmd)
 
     def test_daemon_shutdown_rbac_and_static_favicon(self) -> None:
         with tempfile.TemporaryDirectory() as td:

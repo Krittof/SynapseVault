@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -219,6 +220,72 @@ def stop_daemon_completely(data_dir: Path, host: str = DEFAULT_HOST, port: int =
     return {"stopped": False, "method": "none"}
 
 
+def find_app_browser(*, platform_name: str | None = None) -> tuple[str, str] | None:
+    """Locate Edge or Chrome for isolated standalone --app window mode (Edge first on Windows, then Chrome)."""
+    override = os.environ.get("SYNAPSEVAULT_APP_BROWSER", "").strip()
+    if override and Path(override).is_file():
+        return ("custom", str(Path(override)))
+
+    plat = platform_name or ("windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux"))
+    candidates: list[tuple[str, str]] = []
+    if plat == "windows":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        lad = os.environ.get("LOCALAPPDATA", "")
+        candidates.extend([
+            ("edge", str(Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
+            ("edge", str(Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
+            ("edge", str(Path(lad) / "Microsoft" / "Edge" / "Application" / "msedge.exe")) if lad else ("edge", ""),
+            ("chrome", str(Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe")),
+            ("chrome", str(Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe")),
+            ("chrome", str(Path(lad) / "Google" / "Chrome" / "Application" / "chrome.exe")) if lad else ("chrome", ""),
+        ])
+        for label, exe_name in (("edge", "msedge.exe"), ("chrome", "chrome.exe")):
+            hit = shutil.which(exe_name)
+            if hit:
+                candidates.append((label, hit))
+    elif plat == "macos":
+        candidates.extend([
+            ("edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+            ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        ])
+    else:
+        for label, exe_name in (("edge", "microsoft-edge"), ("chrome", "google-chrome"), ("chromium", "chromium"), ("chromium", "chromium-browser")):
+            hit = shutil.which(exe_name)
+            if hit:
+                candidates.append((label, hit))
+
+    for label, path_str in candidates:
+        if path_str and Path(path_str).is_file():
+            return (label, path_str)
+    return None
+
+
+def open_console_window(url: str, *, data_dir: Path) -> dict[str, Any]:
+    """Open Web Console in an isolated Edge/Chrome --app window (no personal profile/accounts), falling back to default browser."""
+    found = find_app_browser()
+    if found is not None:
+        browser_name, browser_exe = found
+        profile_dir = resolve_data_dir(data_dir) / "webui-profile"
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            browser_exe,
+            f"--app={url}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-sync",
+            "--disable-extensions",
+            "--class=SynapseVault",
+        ]
+        try:
+            _spawn_detached(cmd)
+            return {"opened": True, "mode": "standalone_app", "browser": browser_name, "profile_dir": str(profile_dir)}
+        except Exception:
+            pass
+    return {"opened": bool(webbrowser.open(url)), "mode": "default_browser", "browser": "default", "profile_dir": ""}
+
+
 def launch_app(
     data_dir: Path,
     *,
@@ -231,8 +298,15 @@ def launch_app(
     daemon_res = ensure_daemon_running(ddir, host, port)
     tray_res = ensure_tray_running(ddir, host, port) if with_tray else {"supported": os.name == "nt", "started": False}
     url = f"http://{host}:{int(port)}/"
-    opened = bool(webbrowser.open(url)) if open_browser else False
-    return {"ok": bool(daemon_res.get("running")), "url": url, "opened": opened, "daemon": daemon_res, "tray": tray_res}
+    win_res = open_console_window(url, data_dir=ddir) if open_browser else {"opened": False, "mode": "skipped"}
+    return {
+        "ok": bool(daemon_res.get("running")),
+        "url": url,
+        "opened": bool(win_res.get("opened")),
+        "window": win_res,
+        "daemon": daemon_res,
+        "tray": tray_res,
+    }
 
 
 def run_tray(
@@ -252,7 +326,7 @@ def run_tray(
 
     def _on_open() -> None:
         ensure_daemon_running(ddir, host, port)
-        webbrowser.open(f"{origin}/")
+        open_console_window(f"{origin}/", data_dir=ddir)
 
     def _on_toggle_pause(next_paused: bool) -> None:
         tok = _load_admin_token(ddir)
