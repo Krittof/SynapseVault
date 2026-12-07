@@ -202,9 +202,12 @@ def project_graph_3d(
                     base_v = [sum(v[d_i] for v in nb_vecs) * inv_nb for d_i in range(dim)]
                 else:
                     base_v = list(mean_vec)
-                # Tiny deterministic per-node spread so unembedded nodes don't stack on 1 pixel
-                for d_i in range(min(dim, 12)):
-                    base_v[d_i] += 0.03 * math.sin(nid * 1.6180339 + d_i * 2.399963)
+                # Organic deterministic per-node spread so unembedded nodes don't form a ring or stack
+                import random as _rnd
+
+                _rng = _rnd.Random(int(nid) * 2654435761)
+                for d_i in range(min(dim, 24)):
+                    base_v[d_i] += _rng.gauss(0.0, 0.045)
                 feat_vecs.append(base_v)
         proj_source = "embedding_pca"
     else:

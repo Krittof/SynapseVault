@@ -99,6 +99,11 @@ function openBeginnerGuideModal() {
 
 function renderChrome() {
   const zh = state.lang === 'zh';
+  const refBtn = document.getElementById('refreshBtn');
+  if (refBtn) {
+    refBtn.textContent = zh ? '⟳ 刷新' : '⟳ Refresh';
+    refBtn.title = zh ? '刷新当前页面与状态（也可按 F5 / Ctrl+R）' : 'Refresh view & status (or press F5 / Ctrl+R)';
+  }
   syncThemeButton();
   document.getElementById('guideBtn').textContent = zh ? '? 新手引导' : '? Quick Guide';
   document.getElementById('brandSub').textContent = zh ? '本地多 Agent 统一记忆库 · 127.0.0.1' : 'Local Multi-Agent Memory · 127.0.0.1';
@@ -396,6 +401,17 @@ async function boot() {
       showToast(state.status.global_pause ? t('common.pausedToast') : t('common.resumedToast'));
     } catch (err) {
       showToast(friendlyError(err));
+    }
+  });
+
+  document.getElementById('refreshBtn')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    if (btn) btn.disabled = true;
+    try {
+      await refreshStatus({ suppressAutoReview: true });
+      await renderActiveView();
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
 
