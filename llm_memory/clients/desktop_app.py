@@ -221,7 +221,7 @@ def stop_daemon_completely(data_dir: Path, host: str = DEFAULT_HOST, port: int =
 
 
 def find_app_browser(*, platform_name: str | None = None) -> tuple[str, str] | None:
-    """Locate Edge or Chrome for isolated standalone --app window mode (Edge first on Windows, then Chrome)."""
+    """Locate a Chromium-family browser (Edge/Chrome/Brave/Vivaldi/Chromium) for isolated --app window mode."""
     override = os.environ.get("SYNAPSEVAULT_APP_BROWSER", "").strip()
     if override and Path(override).is_file():
         return ("custom", str(Path(override)))
@@ -229,18 +229,18 @@ def find_app_browser(*, platform_name: str | None = None) -> tuple[str, str] | N
     plat = platform_name or ("windows" if os.name == "nt" else ("macos" if sys.platform == "darwin" else "linux"))
     candidates: list[tuple[str, str]] = []
     if plat == "windows":
-        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
-        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-        lad = os.environ.get("LOCALAPPDATA", "")
-        candidates.extend([
-            ("edge", str(Path(pf86) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
-            ("edge", str(Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe")),
-            ("edge", str(Path(lad) / "Microsoft" / "Edge" / "Application" / "msedge.exe")) if lad else ("edge", ""),
-            ("chrome", str(Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe")),
-            ("chrome", str(Path(pf86) / "Google" / "Chrome" / "Application" / "chrome.exe")),
-            ("chrome", str(Path(lad) / "Google" / "Chrome" / "Application" / "chrome.exe")) if lad else ("chrome", ""),
-        ])
-        for label, exe_name in (("edge", "msedge.exe"), ("chrome", "chrome.exe")):
+        roots = [p for p in (os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("LOCALAPPDATA", "")) if p]
+        rel_specs = (
+            ("edge", ("Microsoft", "Edge", "Application", "msedge.exe")),
+            ("chrome", ("Google", "Chrome", "Application", "chrome.exe")),
+            ("brave", ("BraveSoftware", "Brave-Browser", "Application", "brave.exe")),
+            ("vivaldi", ("Vivaldi", "Application", "vivaldi.exe")),
+            ("chromium", ("Chromium", "Application", "chrome.exe")),
+        )
+        for label, parts in rel_specs:
+            for r in roots:
+                candidates.append((label, str(Path(r, *parts))))
+        for label, exe_name in (("edge", "msedge.exe"), ("chrome", "chrome.exe"), ("brave", "brave.exe"), ("vivaldi", "vivaldi.exe"), ("chromium", "chromium.exe")):
             hit = shutil.which(exe_name)
             if hit:
                 candidates.append((label, hit))
@@ -248,9 +248,17 @@ def find_app_browser(*, platform_name: str | None = None) -> tuple[str, str] | N
         candidates.extend([
             ("edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
             ("chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("brave", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            ("vivaldi", "/Applications/Vivaldi.app/Contents/MacOS/Vivaldi"),
+            ("chromium", "/Applications/Chromium.app/Contents/MacOS/Chromium"),
         ])
     else:
-        for label, exe_name in (("edge", "microsoft-edge"), ("chrome", "google-chrome"), ("chromium", "chromium"), ("chromium", "chromium-browser")):
+        for label, exe_name in (
+            ("edge", "microsoft-edge"), ("chrome", "google-chrome"),
+            ("brave", "brave-browser"), ("brave", "brave"),
+            ("vivaldi", "vivaldi"), ("vivaldi", "vivaldi-stable"),
+            ("chromium", "chromium"), ("chromium", "chromium-browser"),
+        ):
             hit = shutil.which(exe_name)
             if hit:
                 candidates.append((label, hit))
