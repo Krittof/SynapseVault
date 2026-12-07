@@ -4,6 +4,6 @@ Zero third-party required dependencies (Python 3.11+ stdlib only).
 Loopback-only (127.0.0.1), forward-compatible with Track 2 (llm-memory-hub).
 """
 
-__version__ = "2.3.2"
+__version__ = "2.3.3"
 
 __all__ = ["__version__"]

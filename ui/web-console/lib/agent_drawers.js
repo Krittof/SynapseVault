@@ -3,7 +3,7 @@
  * Every toggle animates via CSS Grid `.acc-wrap` / `.acc-inner` with ZERO network refetch or DOM wipe.
  */
 import { buildAgentConnectionSnippet, buildAutoMemoryRuleSnippet, copyText, el, friendlyError, getAgentModes, helpIcon, showToast, state, t } from './api.js';
-import { buildCloudSafeSelfConfigurePrompt, buildInlineLogRootRow, buildTokenRefreshGuardBanner } from './custom_agent_ui.js';
+import { buildCloudSafeMcpDeployPrompt, buildCloudSafeSelfConfigurePrompt, buildInlineLogRootRow, buildTokenRefreshGuardBanner } from './custom_agent_ui.js';
 
 export const AUTO_INSTALLABLE_AGENTS = new Set(['antigravity', 'cursor', 'claude', 'codex', 'dsh', 'workbuddy']);
 
@@ -229,8 +229,11 @@ export function buildAgentSettingsAndConfig({
               helpIcon('connectMode'),
             ])
           : null,
-        el('div', { className: 'row-between', style: 'margin-bottom:4px;' }, [
-          snippetTitle,
+        el('div', { className: 'row-between', style: 'margin-bottom:4px;gap:6px;flex-wrap:wrap;' }, [
+          el('div', { className: 'row', style: 'gap:6px;' }, [
+            isCustom ? el('span', { className: 'pill pill-warn', style: 'font-size:11px;', text: zh ? '必做' : 'Required' }) : null,
+            snippetTitle,
+          ]),
           el('div', { className: 'row' }, [
             canAutoInstall
               ? el('button', {
@@ -242,6 +245,15 @@ export function buildAgentSettingsAndConfig({
                     autoPanelAcc.classList.toggle('open', willOpen);
                     if (willOpen) loadInstallTarget();
                   },
+                })
+              : null,
+            isCustom
+              ? el('button', {
+                  type: 'button',
+                  className: 'btn btn-sm btn-accent-soft',
+                  title: zh ? '不含真实密钥，可安全发给该客户端内置 AI 让它帮你找到并写入 MCP 配置文件' : 'No secret token — safe to paste into client AI to locate & write MCP config',
+                  text: zh ? '✨ AI 一句话部署（无密钥）' : '✨ AI 1-Line Deploy (No Secret)',
+                  onClick: () => copyText(buildCloudSafeMcpDeployPrompt(ag.id, window.location.origin, statusRuntime, lang)),
                 })
               : null,
             ui.token ? el('button', { type: 'button', className: 'btn btn-sm', text: zh ? '仅复制密钥' : 'Copy Token', onClick: () => copyText(ui.token) }) : null,
@@ -258,13 +270,14 @@ export function buildAgentSettingsAndConfig({
           ]),
         ]),
         !canAutoInstall
-          ? el('div', { className: 'muted', style: 'font-size:11px;margin-bottom:4px;', text: zh ? '通用客户端无固定配置路径：请复制下方纯 JSON 手动粘贴到该软件的 MCP 设置，重启后自动握手变绿。' : 'Generic client: paste this pure JSON into your app MCP settings; restarts auto-handshake Live.' })
+          ? el('div', { className: 'muted', style: 'font-size:11px;margin-bottom:4px;', text: zh ? '通用客户端无固定配置路径：知道路径可直接复制下方纯 JSON 粘贴；不知道路径可点「✨ AI 一句话部署（无密钥）」让客户端 AI 写好结构后，再点「仅复制密钥」本地填入占位符。' : 'Generic client: paste the pure JSON below, or click AI 1-Line Deploy (No Secret) so the client AI writes the config structure for you to fill the token locally.' })
           : null,
         tokenGuardBanner,
         autoPanelAcc,
         snippetPre,
         el('div', { className: 'row-between', style: 'margin:8px 0 4px;gap:6px;flex-wrap:wrap;' }, [
           el('div', { className: 'row', style: 'gap:6px;' }, [
+            isCustom ? el('span', { className: 'pill pill-rec', style: 'font-size:11px;', text: zh ? '推荐' : 'Recommended' }) : null,
             el('strong', {
               text: useSelfConfigPrompt
                 ? (zh ? '2) AI 一句话自配 Hook / 规则提示词' : '2) AI One-Sentence Self-Configure Prompt')

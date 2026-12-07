@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "synapsevault"
-version = "2.3.2"
+version = "2.3.3"
 description = "SynapseVault — Local-first, pure Python 3.11+ stdlib unified memory vault for multi-Agent AI workflows (Cursor, Codex, Claude Code, DeepSeek Harness, Antigravity, MCP)."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -36,6 +36,32 @@ export function validateCustomAgentSlug(raw, presetClientSet, zh) {
   return { ok: true, slug: cleaned };
 }
 
+export function buildCloudSafeMcpDeployPrompt(agentId, origin, runtime = {}, lang = 'zh') {
+  const zh = lang === 'zh';
+  const rt = runtime || {};
+  const py = rt.python_exe || rt.python_executable || 'python';
+  const repo = rt.repo_root || '<SYNAPSEVAULT_REPO_PATH>';
+  const name = agentId || 'custom-agent';
+  if (zh) {
+    return [
+      `请帮我为当前客户端（${name}）部署 SynapseVault 的本地 MCP 服务（本提示词不含真实密钥，安全可发云端）：`,
+      `1. 找到本软件的 MCP 配置文件（如 mcp.json 或设置里的自定义 MCP 连接器配置），在不覆盖现有其他 MCP 服务的前提下新增 \`llm_memory\`（STDIO 传输）：`,
+      `   - command: \`${py}\``,
+      `   - args: \`["-m", "llm_memory.clients.mcp_stdio"]\``,
+      `   - env: \`{"LLM_MEMORY_ORIGIN": "${origin}", "LLM_MEMORY_TOKEN": "<请粘贴我在 SynapseVault 点「仅复制密钥」得到的 Token>", "PYTHONPATH": "${repo}"}\``,
+      `2. 写好后告诉我配置文件路径，我会在本地把 \`LLM_MEMORY_TOKEN\` 占位符替换为真实密钥并重启生效。`,
+    ].join('\n');
+  }
+  return [
+    `Please set up the SynapseVault local MCP server for this client (${name}). NOTE: Contains NO real secret token (cloud-AI safe):`,
+    `1. Locate this client's MCP config file (e.g. mcp.json or Custom MCP Connector settings) and add \`llm_memory\` (STDIO) without overwriting existing servers:`,
+    `   - command: \`${py}\``,
+    `   - args: \`["-m", "llm_memory.clients.mcp_stdio"]\``,
+    `   - env: \`{"LLM_MEMORY_ORIGIN": "${origin}", "LLM_MEMORY_TOKEN": "<PASTE_TOKEN_FROM_COPY_TOKEN_BUTTON>", "PYTHONPATH": "${repo}"}\``,
+    `2. Tell me the exact config file path so I can fill in my local token and restart.`,
+  ].join('\n');
+}
+
 /**
  * Cloud-Safe AI Self-Configure Prompt: NEVER embeds a plaintext LLM_MEMORY_TOKEN.
  * Safe to paste directly into third-party cloud LLM chats (Trae, Qoder, MiniMax-Code, Qwen Office, Doubao, etc.).
@@ -197,7 +223,10 @@ export function buildInlineLogRootRow({ agentId, extraScanRoots, scanHints, zh, 
   const hasVscdb = hints.some((h) => h.code === 'vscdb_detected');
 
   wrap.append(
-    el('div', { style: 'font-size:12px;font-weight:600;margin-bottom:4px;', text: zh ? '可选：本地历史日志目录（只读扫描）' : 'Optional: Local History Log Folder (Read-Only)' }),
+    el('div', { className: 'row', style: 'gap:6px;margin-bottom:4px;' }, [
+      el('span', { className: 'pill', style: 'font-size:11px;', text: zh ? '可选' : 'Optional' }),
+      el('span', { style: 'font-size:12px;font-weight:600;', text: zh ? '3) 本地历史日志目录（只读扫描）' : '3) Local History Log Folder (Read-Only)' }),
+    ]),
     el('div', { className: 'row' }, [
       pathIn,
       el('button', {
@@ -226,16 +255,18 @@ export function buildInlineLogRootRow({ agentId, extraScanRoots, scanHints, zh, 
         ? '说明：通用扫描仅支持明文 .jsonl/.json/.md/.txt；VS Code 系 state.vscdb 或云端加密客户端请直接用上方 Block 2 规则（memory_capture），或在 GitHub 提交格式适配 Issue。'
         : 'Note: Generic scanning supports plain .jsonl/.json/.md/.txt. For VS Code state.vscdb or cloud/encrypted apps, use Block 2 (memory_capture) or open a harness-adapter Issue.',
     }),
-    hasVscdb
-      ? el('div', {
-          className: 'err',
-          style: 'font-size:11px;margin-top:4px;',
-          text: zh
-            ? '检测到该目录包含 .vscdb（SQLite）文件，通用文本扫描器暂不解析 .vscdb；请使用 Block 2 对话内 memory_capture，或提交适配 Issue。'
-            : 'Detected .vscdb (SQLite) file(s) in this folder; generic text scanner does not parse .vscdb yet. Use Block 2 memory_capture or open an adapter Issue.',
-        })
-      : null,
-    listEl,
   );
+  if (hasVscdb) {
+    wrap.appendChild(
+      el('div', {
+        className: 'err',
+        style: 'font-size:11px;margin-top:4px;',
+        text: zh
+          ? '检测到该目录包含 .vscdb（SQLite）文件，通用文本扫描器暂不解析 .vscdb；请使用 Block 2 对话内 memory_capture，或提交适配 Issue。'
+          : 'Detected .vscdb (SQLite) file(s) in this folder; generic text scanner does not parse .vscdb yet. Use Block 2 memory_capture or open an adapter Issue.',
+      }),
+    );
+  }
+  wrap.appendChild(listEl);
   return wrap;
 }
