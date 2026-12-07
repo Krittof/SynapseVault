@@ -251,7 +251,7 @@ export function buildAgentSettingsAndConfig({
               ? el('button', {
                   type: 'button',
                   className: 'btn btn-sm btn-accent-soft',
-                  title: zh ? '不含真实密钥，可安全发给该客户端内置 AI 让它帮你找到并写入 MCP 配置文件' : 'No secret token — safe to paste into client AI to locate & write MCP config',
+                  title: zh ? '不含真实密钥，可安全发给你常用的编程 AI 助手（如 Antigravity / Claude Code / Codex / Cursor 等有本地文件权限的 Agent）帮你写入配置' : 'No secret token — safe to send to your local coding AI agent (e.g. Antigravity, Claude Code, Codex, Cursor) to write the MCP config',
                   text: zh ? '✨ AI 一句话部署（无密钥）' : '✨ AI 1-Line Deploy (No Secret)',
                   onClick: () => copyText(buildCloudSafeMcpDeployPrompt(ag.id, window.location.origin, statusRuntime, lang)),
                 })
@@ -270,7 +270,7 @@ export function buildAgentSettingsAndConfig({
           ]),
         ]),
         !canAutoInstall
-          ? el('div', { className: 'muted', style: 'font-size:11px;margin-bottom:4px;', text: zh ? '通用客户端无固定配置路径：知道路径可直接复制下方纯 JSON 粘贴；不知道路径可点「✨ AI 一句话部署（无密钥）」让客户端 AI 写好结构后，再点「仅复制密钥」本地填入占位符。' : 'Generic client: paste the pure JSON below, or click AI 1-Line Deploy (No Secret) so the client AI writes the config structure for you to fill the token locally.' })
+          ? el('div', { className: 'muted', style: 'font-size:11px;margin-bottom:4px;', text: zh ? '通用客户端无固定配置路径：知道路径可直接复制下方纯 JSON 粘贴；不知道路径可点「✨ AI 一句话部署（无密钥）」发给你常用的编程 AI 助手（如 Antigravity / Claude Code / Codex / Cursor）写好结构后，再点「仅复制密钥」本地填入占位符。' : 'Generic client: paste the pure JSON below, or send AI 1-Line Deploy (No Secret) to your local coding AI agent (e.g. Antigravity, Claude Code, Codex, Cursor) to write the config structure, then fill your token locally.' })
           : null,
         tokenGuardBanner,
         autoPanelAcc,

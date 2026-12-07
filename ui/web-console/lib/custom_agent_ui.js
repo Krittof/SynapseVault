@@ -44,21 +44,23 @@ export function buildCloudSafeMcpDeployPrompt(agentId, origin, runtime = {}, lan
   const name = agentId || 'custom-agent';
   if (zh) {
     return [
-      `请帮我为当前客户端（${name}）部署 SynapseVault 的本地 MCP 服务（本提示词不含真实密钥，安全可发云端）：`,
-      `1. 找到本软件的 MCP 配置文件（如 mcp.json 或设置里的自定义 MCP 连接器配置），在不覆盖现有其他 MCP 服务的前提下新增 \`llm_memory\`（STDIO 传输）：`,
+      `请帮我为本机客户端「${name}」部署 SynapseVault 的本地 MCP 服务（本提示词不含真实密钥，可安全发给你的编程 AI 助手）：`,
+      `1. 找到「${name}」在本机的 MCP 配置文件（如 mcp.json 或设置里的自定义 MCP 连接器配置），在不覆盖现有其他 MCP 服务的前提下新增 \`llm_memory\`（STDIO 传输）：`,
       `   - command: \`${py}\``,
       `   - args: \`["-m", "llm_memory.clients.mcp_stdio"]\``,
       `   - env: \`{"LLM_MEMORY_ORIGIN": "${origin}", "LLM_MEMORY_TOKEN": "<请粘贴我在 SynapseVault 点「仅复制密钥」得到的 Token>", "PYTHONPATH": "${repo}"}\``,
-      `2. 写好后告诉我配置文件路径，我会在本地把 \`LLM_MEMORY_TOKEN\` 占位符替换为真实密钥并重启生效。`,
+      `2. （可选）确认 SynapseVault 后台开机自启已开启（可执行 \`"${py}" -m llm_memory.clients.cli autostart enable\`），确保后续开机自动保持运行。`,
+      `3. 写好后告诉我配置文件路径，我会在本地把 \`LLM_MEMORY_TOKEN\` 占位符替换为真实密钥，重启「${name}」（若软件首次要求确认插件/连接器信任则点一次「启用/信任」）即可永久生效。`,
     ].join('\n');
   }
   return [
-    `Please set up the SynapseVault local MCP server for this client (${name}). NOTE: Contains NO real secret token (cloud-AI safe):`,
-    `1. Locate this client's MCP config file (e.g. mcp.json or Custom MCP Connector settings) and add \`llm_memory\` (STDIO) without overwriting existing servers:`,
+    `Please set up the SynapseVault local MCP server for "${name}" on this machine. NOTE: Contains NO real secret token (safe to send to your local coding AI agent):`,
+    `1. Locate "${name}"'s MCP config file (e.g. mcp.json or Custom MCP Connector settings) and add \`llm_memory\` (STDIO) without overwriting existing servers:`,
     `   - command: \`${py}\``,
     `   - args: \`["-m", "llm_memory.clients.mcp_stdio"]\``,
     `   - env: \`{"LLM_MEMORY_ORIGIN": "${origin}", "LLM_MEMORY_TOKEN": "<PASTE_TOKEN_FROM_COPY_TOKEN_BUTTON>", "PYTHONPATH": "${repo}"}\``,
-    `2. Tell me the exact config file path so I can fill in my local token and restart.`,
+    `2. (Optional) Ensure SynapseVault background autostart is enabled (\`"${py}" -m llm_memory.clients.cli autostart enable\`) so the daemon stays running across reboots.`,
+    `3. Tell me the exact config file path so I can fill in my local token and restart "${name}" (and click Enable/Trust once if the app prompts on first load).`,
   ].join('\n');
 }
 

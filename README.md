@@ -18,17 +18,21 @@ Stop repeating your preferences, architecture decisions, and debugging lessons e
 > [!IMPORTANT]
 > **Daemon Autostart & Direct-DB Offline Fallback (`v2.2.0`)**: Starting in `v2.2.0`, MCP (`mcp_stdio`) and Hook (`hook_inject`) automatically fall back to direct local SQLite when the daemon is stopped (if `LLM_MEMORY_DATA_DIR` / `--data-dir` or default path is present). Enabling **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) in the Web Console login modal or **Settings -> Startup & Background Daemon** is still strongly recommended for the Web Console, scheduled LLM Auto-Curator, and sub-10ms warm recall.
 
-### Supported Agents & Automatic Recall Matrix (`v2.2.0`)
+### Supported Agents & Automatic Recall Matrix (`v2.3.3`)
 
 | Agent | Automatic First-Turn & Per-Turn Injection | Active MCP Tools (21) | Read-Only History Capture | Setup Summary (see [Manual §3.6](docs/USER_MANUAL.md#36-per-agent-configuration-guide-all-7-supported-clients)) |
 | :--- | :--- | :---: | :---: | :--- |
-| **Antigravity** | **Yes** — bundled plugin [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault) (`PreInvocation` hook + same-turn dedup) | Yes | Yes | Copy plugin to `~/.gemini/config/plugins/synapsevault` and enable |
-| **Claude Code** | **Yes** — `UserPromptSubmit` hook (`hook-inject`) | Yes | Yes | 1-click write Hook + MCP in Web Console |
-| **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes | 1-click write `~/.cursor/mcp.json` + Hook |
-| **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes | 1-click write `cordis.patch.yml` |
+| **Antigravity** | **Yes** — bundled plugin [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault) (`PreInvocation` hook + same-turn dedup) | Yes | Yes | Copy plugin to `~/.gemini/config/plugins/synapsevault` and **enable** once in Customizations -> Plugins |
+| **Claude Code** | **Yes** — `UserPromptSubmit` hook (`hook-inject --format claude-json`) | Yes | Yes | 1-click write MCP (CLI + Desktop) & Hook, then restart once |
+| **Cursor** | **Yes** — `beforeSubmitPrompt` hook (`hook-inject --format cursor-json`) | Yes | Yes | 1-click write `~/.cursor/mcp.json` + `hooks.json` (`Mode A+B`), then restart once |
+| **DeepSeek Harness (`dsh`)** | **Yes** — native `dsh-memory-recall` host bridge (`/api/host-recall/query`) | Yes | Yes | 1-click write `cordis.patch.yml` (syncs `web` + `desktop` profiles), then restart Host once |
 | **OpenAI Codex** | **Rule-driven** *(no native per-turn prompt hook yet)* — hard-trigger `AGENTS.md` template (`memory_index` ~15 tokens/item) | Yes | Yes *(Auto-Watch fallback)* | 1-click write `~/.codex/config.toml` + copy `AGENTS.md` rule |
-| **WorkBuddy (Tencent)** | **On-demand MCP** | Yes | Yes | 1-click write `~/.workbuddy/mcp.json`, then click **Trust** in WorkBuddy Custom Connectors (`21/21` tools) |
+| **WorkBuddy (Tencent)** | **On-demand MCP** | Yes | Yes | 1-click write `~/.workbuddy/mcp.json`, then click **Trust** once in WorkBuddy Custom Connectors (`21/21` tools) |
 | **Doubao Desktop** | **On-demand MCP** | Yes | In-chat `memory_capture` | Add Custom Connector (`STDIO`) under Work Mode -> Plugins -> `+ Add` |
+| **Any Other MCP Client** *(Trae, Qoder, MiniMax-Code, DuMate, Qwen Office, Windsurf, Kiro…)* | **Hook / Rule-driven** via Cloud-Safe AI Self-Configure Prompt | Yes | `memory_capture` + optional `extra_scan_roots` | Web Console -> **`+ Add Other MCP Client`** -> paste Block 1 JSON (or send Block 1 **AI 1-Line Deploy** to your coding AI) & restart once |
+
+> [!NOTE]
+> **One-Time Per-Client Enablement & Always-On Persistence**: SynapseVault is an independent local daemon, not an invasive injector — each client must be connected **once** (write/paste MCP config + restart; for **Antigravity**, toggle **Enable** once in Customizations -> Plugins; for **WorkBuddy**, click **Trust** once in Custom Connectors). Once enabled alongside SynapseVault's background autostart (`python -m llm_memory.clients.cli autostart enable`), it stays active permanently across reboots and auto-handshakes to **`● Live`** on client startup (`v2.3.2+`) with zero manual chat trigger.
 
 - **Antigravity 1-Bundle Setup**: Run `pip install --no-deps -e .`, copy `plugins/antigravity/synapsevault` to `~/.gemini/config/plugins/synapsevault`, and enable **SynapseVault** in Customizations.
 - **0-Token Reflection Hygiene, Rolling Handoffs & Single-Source Playbooks (`v2.3.0`)**:

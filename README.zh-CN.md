@@ -9,17 +9,21 @@
 > [!IMPORTANT]
 > **守护进程常驻与 Direct-DB 离线兜底（`v2.2.0`）**：`v2.2.0` 起，MCP (`mcp_stdio`) 与 Hook (`hook_inject`) 在配置了 `LLM_MEMORY_DATA_DIR` / `--data-dir` 时，若本地守护进程未运行会**自动降级直连本地 SQLite 离线兜底**。但仍强烈建议在 Web 控制台登录弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存），以保持 Web 控制台、定时 LLM 自动整理与毫秒级热召回始终在线。
 
-### 7 大 Agent 自动注入与接入能力对照（`v2.2.0`）
+### 7 大预设 + 任意自定义 MCP 客户端接入对照（`v2.3.3`）
 
 | 客户端 | 首轮 & 每轮自动注入 | 21 工具标准 MCP | 只读历史扫描 / 自动监听 | 接入要点（详参[操作手册 §3.6](docs/USER_MANUAL.zh-CN.md#36-各-agent-分步配置指南7-大客户端实测流程)） |
 | :--- | :--- | :---: | :---: | :--- |
-| **Antigravity** | **支持** — 内置插件包 [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault)（`PreInvocation` 钩子 + 同轮去重） | 支持 | 支持 | 复制插件目录到 `~/.gemini/config/plugins/synapsevault` 启用 |
-| **Claude Code** | **支持** — `UserPromptSubmit` Hook（`hook-inject`） | 支持 | 支持 | 控制台一键写入 Hook + MCP |
-| **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 | 控制台一键写入 `~/.cursor/mcp.json` + Hook |
-| **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 | 控制台一键写入 `cordis.patch.yml` |
+| **Antigravity** | **支持** — 内置插件包 [`plugins/antigravity/synapsevault`](plugins/antigravity/synapsevault)（`PreInvocation` 钩子 + 同轮去重） | 支持 | 支持 | 复制插件目录到 `~/.gemini/config/plugins/synapsevault`，并在「自定义 → 插件」中**手动启用一次** |
+| **Claude Code** | **支持** — `UserPromptSubmit` Hook（`hook-inject --format claude-json`） | 支持 | 支持 | 控制台一键写入 MCP（同时覆盖 CLI 与 Desktop）+ Hook，重启一次即可 |
+| **Cursor** | **支持** — `beforeSubmitPrompt` Hook（`hook-inject --format cursor-json`） | 支持 | 支持 | 控制台选「方式 A+B」一键同步写入 `~/.cursor/mcp.json` + `hooks.json`，重启一次即可 |
+| **DeepSeek Harness (`dsh`)** | **支持** — 原生 `dsh-memory-recall` 宿主桥接（`/api/host-recall/query`） | 支持 | 支持 | 控制台一键写入 `cordis.patch.yml`（同步覆盖 `web` + `desktop` profile），重启 Host 一次即可 |
 | **OpenAI Codex** | **规则驱动** *（暂无原生逐轮 Hook）* — 控制台提供硬触发 `AGENTS.md` 模板（轻调 `memory_index` ~15 Token/条） | 支持 | 支持 *（自动监听兜底）* | 一键写入 `~/.codex/config.toml` + 复制规则模板 |
-| **WorkBuddy（腾讯）** | **MCP 按需主动调用** | 支持 | 支持 | 控制台一键写入 `~/.workbuddy/mcp.json`，在 WorkBuddy「自定义连接器」点 **「信任」** 即启用 `21/21` 工具 |
+| **WorkBuddy（腾讯）** | **MCP 按需主动调用** | 支持 | 支持 | 控制台一键写入 `~/.workbuddy/mcp.json`，在 WorkBuddy「自定义连接器」点一次 **「信任」** 即启用 `21/21` 工具 |
 | **豆包桌面端 (Doubao)** | **MCP 按需主动调用** | 支持 | 对话内 `memory_capture` | 在豆包「工作 → 插件 → `+ 添加` → 新建自定义连接器 (`STDIO`)」填入命令/参数/Token 保存即可 |
+| **其他任意 MCP 客户端** *（Trae / Qoder / MiniMax-Code / DuMate / 千问办公 / Windsurf / Kiro…）* | **Hook / 规则自适配**（Block 2 云端安全 AI 自配置） | 支持 | `memory_capture` + 可选本地日志目录 | 控制台点 **`+ 添加其他 MCP 客户端`** → 复制 Block 1 纯 JSON 粘贴（或点「✨ AI 一句话部署（无密钥）」发给你的编程 AI 助手写好结构再填密钥）→ 重启一次即可 |
+
+> [!NOTE]
+> **首次启用插件 / 连接器与永久常驻说明**：SynapseVault 是独立本地服务，不会入侵未接入的客户端，因此**每个客户端需首次接入一次**（写入/粘贴配置并重启；其中 **Antigravity** 需在插件页首次点一次「启用」，**WorkBuddy** 需在自定义连接器首次点一次「信任」）。配合开启守护进程开机自启（`python -m llm_memory.clients.cli autostart enable`），**首次启用后即永久保持打开**，后续开关机与重启客户端会自动握手变为 **`● 已生效`**（`v2.3.2+`），无需反复手动打开或发对话测试。
 
 - **Antigravity 一体化插件包**：执行 `pip install --no-deps -e .` 后，将 `plugins/antigravity/synapsevault` 复制到 `~/.gemini/config/plugins/synapsevault`，在插件页一键启停即可同时生效自动注入 Hook、MCP 与规则。
 - **0-Token 反思体检、滚动接力与单源 Playbook 继承（`v2.3.0`）**：
