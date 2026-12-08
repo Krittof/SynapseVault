@@ -13,8 +13,6 @@
 
 Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, **WorkBuddy (Tencent)**, **Doubao Desktop**, or any MCP-compatible AI assistant.
 
-> **Working across multiple machines or a team?** `SynapseVault` is 100% free & MIT for single-machine local use. Need `< 15 ms` offline cross-device sync (Work Laptop ↔ Home Desktop ↔ VPS) over Tailscale/HTTPS + Team RBAC? See **[SynapseVault Pro (Self-Hosted Hub)](#free-local-track-1-vs-self-hosted-hub-pro-track-2)**.
-
 > [!IMPORTANT]
 > **Daemon Autostart & Direct-DB Offline Fallback (`v2.2.0`)**: Starting in `v2.2.0`, MCP (`mcp_stdio`) and Hook (`hook_inject`) automatically fall back to direct local SQLite when the daemon is stopped (if `LLM_MEMORY_DATA_DIR` / `--data-dir` or default path is present). Enabling **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) in the Web Console login modal or **Settings -> Startup & Background Daemon** is still strongly recommended for the Web Console, scheduled LLM Auto-Curator, and sub-10ms warm recall.
 
@@ -313,27 +311,6 @@ python -m eval.benchmark_v2
 # Structured ablation benchmark (Top-10 vs Top-3 No-MMR vs SynapseVault v1.1 MMR + Guardrail + Trace)
 python -m eval.benchmark_ablation
 ```
-
----
-
-## Free Local (Track 1) vs. Self-Hosted Hub Pro (Track 2)
-
-`SynapseVault` (this repository, `v2.0.0`) is **100% free, MIT-licensed, and fully functional** for single-machine multi-agent memory on `127.0.0.1` (`~17–25 MB` RAM, zero third-party dependencies, Schema v5, 21-tool progressive MCP, `env:<machine>` scope isolation, Pure-Canvas 2D/3D graph, customizable recall budgets, MMR diversity, and recall traces).
-
-If you work across **multiple machines** (e.g., Work Laptop ↔ Home Desktop ↔ Linux VPS) or want a **private team memory hub** without running Postgres/Qdrant/Docker bloat — or risking SQLite corruption on Google Drive/Dropbox — there is an optional commercial self-hosted Pro Kit (**SynapseVault Pro**, one-time license, no recurring subscription, includes 12 months of all updates):
-
-| Capability | SynapseVault Local (Free · MIT · v2.0) | SynapseVault Pro ($49 one-time · Self-Hosted Hub) |
-| :--- | :---: | :---: |
-| Single-machine loopback daemon (`127.0.0.1`, ~21–32 MB RAM, Pure-Canvas 2D/3D Graph) | **Schema v5** (Included) | **Schema v5 + SQLite FTS5 + Perf Profiles** |
-| 21-tool Progressive MCP stdio + `env:<machine>` + 4-tier Truth Authority + Recall Traces | Included | Included |
-| Authoritative Hub sync (`/v1/sync/delta`, batch capture, hot encrypted backup export) | — | **Included** |
-| Streamable HTTP `/mcp` (21 tools) + per-token rate limiting + server `machine` stamping | — | **Included** |
-| PC `edge-sync` mirror (`< 15 ms` offline reads + `SIGKILL`-safe Outbox + tombstone purge + synced budgets) | — | **Included** |
-| Built-in standalone Mode B scheduled LLM curator (`curator-run`) + Mode A draft fallback | — | **Included** |
-| Tailscale zero-domain HTTPS, 2-minute Docker + Caddy stack, `init` / `setup --apply` / `doctor` / `archive` CLI | — | **Included** |
-
-- **SynapseVault Pro ($49 Solo / $149 Team · 14-day refund)**: https://krittof.gumroad.com/l/llm-memory-hub-pro
-- **Custom team deployment**: Details and inquiry options are listed on the Pro Kit page.
 
 ---
 
