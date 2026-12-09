@@ -1,0 +1,58 @@
+{
+  "meta": {
+    "synapsevault_version": "2.4.0",
+    "generated_at": "2026-12-09T05:37:31+00:00",
+    "sizes": [
+      100,
+      500,
+      2000,
+      5000
+    ]
+  },
+  "points": [
+    {
+      "n_memories": 100,
+      "write_total_s": 0.621,
+      "writes_per_sec": 161.1,
+      "queries": 40,
+      "recall_at_5": 1.0,
+      "recall_p50_ms": 8.524,
+      "recall_p95_ms": 9.742,
+      "db_size_kb": 268.0,
+      "process_rss_mb": 12.57
+    },
+    {
+      "n_memories": 500,
+      "write_total_s": 5.602,
+      "writes_per_sec": 89.3,
+      "queries": 40,
+      "recall_at_5": 1.0,
+      "recall_p50_ms": 12.493,
+      "recall_p95_ms": 13.998,
+      "db_size_kb": 616.0,
+      "process_rss_mb": 14.27
+    },
+    {
+      "n_memories": 2000,
+      "write_total_s": 20.785,
+      "writes_per_sec": 96.2,
+      "queries": 40,
+      "recall_at_5": 1.0,
+      "recall_p50_ms": 56.76,
+      "recall_p95_ms": 61.206,
+      "db_size_kb": 1936.0,
+      "process_rss_mb": 18.25
+    },
+    {
+      "n_memories": 5000,
+      "write_total_s": 50.112,
+      "writes_per_sec": 99.8,
+      "queries": 40,
+      "recall_at_5": 1.0,
+      "recall_p50_ms": 211.747,
+      "recall_p95_ms": 235.415,
+      "db_size_kb": 4668.0,
+      "process_rss_mb": 27.36
+    }
+  ]
+}

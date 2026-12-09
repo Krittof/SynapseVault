@@ -169,6 +169,19 @@ Tested on compound queries containing 3× near-duplicate paraphrases + distinct 
 | **Bilingual Stress Recall** *(44 queries + 1,000 memories)* | `63.6%` R@1 / `68.2%` R@5 naive search | **`97.73%` R@1 / `100.0%` R@5** (`0` leaks) | **+34.1 pp R@1 / +31.8 pp R@5** |
 | **Idle Footprint** | Heavy resident embedding / vector DB containers | **`~17–25 MB` RAM · `0 MB` VRAM** | Pure stdlib SQLite WAL + FTS5 |
 
+### 3. Multi-Seed Head-to-Head Battle & Scale Curve (`python -m eval.battle.run_battle` · 3 Seeds · 180 Queries)
+
+Full protocol, honest caveats (including zero-overlap cross-lingual Tier 0 ceiling vs optional Tier 1 `--embed-url`), and `100 → 5,000` memory scale curve live in **[`eval/battle/README.md`](eval/battle/README.md)** (reproducible locally in ~2s with zero dependencies):
+
+| Competitor | Overall (6-Cat) | Core (5-Cat) | Correction | Guardrail+MMR | Privacy (0-Leak) | Abstention | Misled | Leaks | Recall P50 | Avg Tokens |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **SynapseVault Tier 0 (0-Model)** | **`85.0%`** | **`94.4%`** | **`91.7%`** | **`90.0%`** | **`100.0%`** | **`87.5%`** | **`0`** | **`0`** | `10.29 ms` | **`55`** |
+| **BM25 Bigram (Standard Lexical)** | `31.7%` | `35.2%` | `0.0%` | `50.0%` | `0.0%` | `0.0%` | `36` | `30` | `0.34 ms` | `78` |
+| **Bare RAG (Cosine Top-K)** | `31.7%` | `35.2%` | `0.0%` | `50.0%` | `0.0%` | `0.0%` | `36` | `30` | `0.53 ms` | `78` |
+| **Naive Recency Window (Last-K)** | `16.7%` | `18.5%` | `0.0%` | `0.0%` | `100.0%` | `0.0%` | `0` | `0` | `0.00 ms` | `105` |
+
+- **Scale Curve (`python -m eval.battle.scale_bench`)**: At `100 / 500 / 2,000 / 5,000` memories, Tier 0 maintains **`100.0%` Recall@5**, `8.5 / 12.5 / 56.8 / 211.7 ms` P50 latency, `0.27 → 4.6 MB` SQLite disk size, and `12.6 → 27.4 MB` RSS (`0 MB` VRAM).
+
 ---
 
 ## What's New in `v2.0.0` (Major Milestone · 100% Backward-Compatible with v1.x)
