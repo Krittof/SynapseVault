@@ -118,6 +118,7 @@ class AdaptiveRetriever:
         *,
         relations: RelationsService | None = None,
         embedding_provider: EmbeddingProvider | None = None,
+        cross_reranker: Any = None,
         reranker: DiversityReranker | None = None,
         trace_store: RecallTraceStore | None = None,
         token_cache_size: int = DEFAULT_TOKEN_CACHE_SIZE,
@@ -127,6 +128,7 @@ class AdaptiveRetriever:
         self.store = store
         self.relations = relations if relations is not None else RelationsService(store)
         self.embedding_provider = embedding_provider
+        self.cross_reranker = cross_reranker
         self.reranker: DiversityReranker = reranker if reranker is not None else MMRDiversityReranker()
         self.trace_store = trace_store
         self.deadline_ms = max(50.0, min(float(deadline_ms), 750.0))
@@ -230,13 +232,15 @@ class AdaptiveRetriever:
         if not pool:
             return []
         max_lex = max(item[1] for item in pool) or 1.0
+        from .temporal_ops import parse_query_temporal_intent
+        disable_decay = bool(parse_query_temporal_intent(query)["disable_recency_decay"])
         reranked = []
         for row, lex in pool:
             maxsim = clause_maxsim_score(q_norm, q_set, q_ids, row["content"], row.get("search_terms") or [])
             combined = 0.60 * (lex / max_lex) + 0.40 * maxsim
             if project_boost_scope and row.get("scope") == project_boost_scope:
                 combined *= PROJECT_SCOPE_BOOST
-            combined *= compute_temporal_multiplier(row, eval_ts) * authority_multiplier(row)
+            combined *= compute_temporal_multiplier(row, eval_ts, disable_decay=disable_decay) * authority_multiplier(row)
             reranked.append((row, round(combined, 4), maxsim, round(lex, 4)))
         reranked.sort(key=lambda x: (x[1], x[2], x[0]["updated_at"]), reverse=True)
         return reranked[:limit]
@@ -369,6 +373,8 @@ class AdaptiveRetriever:
                         embed_err = f"embedding_error:{type(exc).__name__}"
 
             if q_vec is not None:
+                from .temporal_ops import parse_query_temporal_intent
+                sem_no_decay = bool(parse_query_temporal_intent(query)["disable_recency_decay"])
                 fp = getattr(provider, "_fingerprint", "") or provider.fingerprint
                 cached_vectors = self.store.get_vectors_batch([(r["id"], r["version"]) for r in rows], fp)
                 sem_scored = []
@@ -381,7 +387,7 @@ class AdaptiveRetriever:
                         adj = (
                             cos
                             * (PROJECT_SCOPE_BOOST if project_boost_scope and r.get("scope") == project_boost_scope else 1.0)
-                            * compute_temporal_multiplier(r, eval_epoch)
+                            * compute_temporal_multiplier(r, eval_epoch, disable_decay=sem_no_decay)
                             * authority_multiplier(r)
                         )
                         sem_scored.append((r, adj, cos))
@@ -396,12 +402,21 @@ class AdaptiveRetriever:
                     for rank, (row, lscore, msim, _rawlex) in enumerate(lex_hits, start=1):
                         by_id[row["id"]], lex_map[row["id"]], maxsim_map[row["id"]] = row, lscore, msim
                         rrf[row["id"]] = rrf.get(row["id"], 0.0) + 1.0 / (RRF_K + rank)
-                    for rank, (row, _adj, raw_cos) in enumerate(sem_scored[:pool_size], start=1):
-                        by_id[row["id"]], cos_map[row["id"]] = row, round(raw_cos, 4)
-                        rrf[row["id"]] = rrf.get(row["id"], 0.0) + 1.0 / (RRF_K + rank)
-                    for mid, rscore in sorted(rrf.items(), key=lambda kv: kv[1], reverse=True)[:pool_size]:
+                    for rank, (row, _adj, raw_cos) in enumerate(sem_scored[: max(pool_size, 40)], start=1):
+                        by_id.setdefault(row["id"], row)
+                        cos_map[row["id"]] = round(raw_cos, 4)
+                        rrf[row["id"]] = rrf.get(row["id"], 0.0) + 1.25 / (RRF_K + rank)
+                    top_lex_msim = max((m for _, _, m, _ in lex_hits[:3]), default=0.0)
+                    w_cos, w_lex, w_rrf, w_dual = (0.68, 0.16, 7.0, 0.06) if top_lex_msim < 0.35 else (0.56, 0.26, 8.0, 0.12)
+                    blended_list: list[tuple[int, float]] = []
+                    for mid, rscore in rrf.items():
+                        b_sc = (w_cos * max(0.0, float(cos_map.get(mid) or 0.0))) + (w_lex * min(1.0, float(lex_map.get(mid) or 0.0))) + (w_rrf * rscore)
+                        if mid in lex_map and mid in cos_map:
+                            b_sc += w_dual
+                        blended_list.append((mid, b_sc))
+                    for mid, bscore in sorted(blended_list, key=lambda kv: kv[1], reverse=True)[:pool_size]:
                         item = dict(by_id[mid])
-                        item.update({"score": round(rscore, 6), "lexical_score": lex_map.get(mid), "clause_maxsim": maxsim_map.get(mid), "cosine": cos_map.get(mid), "match_channel": "hybrid"})
+                        item.update({"score": round(bscore, 6), "lexical_score": lex_map.get(mid), "clause_maxsim": maxsim_map.get(mid), "cosine": cos_map.get(mid), "match_channel": "hybrid"})
                         candidate_pool.append(item)
                 else:
                     degraded, fallback_reason = True, "no_vectors_above_floor"
@@ -411,6 +426,12 @@ class AdaptiveRetriever:
         if not candidate_pool:
             for row, score, maxsim, raw_lex in lex_hits[:pool_size]:
                 candidate_pool.append({**row, "score": score, "clause_maxsim": maxsim, "raw_lexical": raw_lex, "match_channel": "lexical_maxsim"})
+
+        if self.cross_reranker is not None and candidate_pool:
+            from .reranker_local import apply_rerank_fusion
+            candidate_pool, did_rr = apply_rerank_fusion(query, candidate_pool, self.cross_reranker, top_k=min(len(candidate_pool), 20))
+            if did_rr:
+                tier = "tier2_hybrid_rerank"
 
         mmr_applied = False
         if mmr and lim >= 2 and len(candidate_pool) > lim:

@@ -52,11 +52,17 @@ def _parse_iso_epoch(ts: str | None) -> float | None:
         return None
 
 
-def compute_temporal_multiplier(row: dict[str, Any], now_epoch: float) -> float:
+def compute_temporal_multiplier(
+    row: dict[str, Any],
+    now_epoch: float,
+    *,
+    disable_decay: bool = False,
+) -> float:
     """Compute a gentle importance x recency-decay x access-reinforcement multiplier.
 
     Invariants:
     - `pinned`, `persona`, and `user_profile` memories NEVER decay below 1.0.
+    - Historical/temporal queries (`disable_decay=True`) bypass recency decay.
     - `episode` memories decay slowly (180-day half-life, floor 0.72) so enduring facts stay retrievable.
     - `transient` memories decay faster (14-day half-life, floor 0.45) to reduce stale chatter.
     - Frequently recalled items gain a bounded logarithmic access boost (<= 1.20x).
@@ -73,6 +79,8 @@ def compute_temporal_multiplier(row: dict[str, Any], now_epoch: float) -> float:
     is_pinned = bool(row.get("pinned", False))
     if is_pinned or kind in ("persona", "user_profile"):
         return round(max(1.0, imp_factor * access_boost), 4)
+    if disable_decay:
+        return round(imp_factor * access_boost, 4)
 
     ref_epoch = row.get("event_time")
     if ref_epoch is None:
@@ -252,3 +260,44 @@ class MMRDiversityReranker:
             item["mmr_rank"] = rank + 1
             out.append(item)
         return out
+
+
+def _session_bucket(item: dict[str, Any]) -> str:
+    topic = str(item.get("topic") or "").strip()
+    if ":" in topic:
+        prefix = topic.split(":", 1)[0].strip()
+        if prefix:
+            return prefix.lower()
+    sref = str(item.get("session_ref") or "").strip()
+    return sref.lower() if sref else ""
+
+
+def apply_session_diversity(
+    items: list[dict[str, Any]],
+    limit: int,
+    *,
+    max_per_session: int = 2,
+) -> list[dict[str, Any]]:
+    """Cap same-session turns in Top-K so cross-session multi-hop evidence can surface."""
+    lim = max(1, int(limit))
+    cap = max(1, int(max_per_session))
+    if len(items) <= lim:
+        return items[:lim]
+    selected: list[dict[str, Any]] = []
+    deferred: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    for it in items:
+        bucket = _session_bucket(it)
+        if not bucket or counts.get(bucket, 0) < cap:
+            selected.append(it)
+            if bucket:
+                counts[bucket] = counts.get(bucket, 0) + 1
+            if len(selected) >= lim:
+                return selected
+        else:
+            deferred.append(it)
+    for it in deferred:
+        if len(selected) >= lim:
+            break
+        selected.append(it)
+    return selected

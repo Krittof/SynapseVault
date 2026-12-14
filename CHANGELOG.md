@@ -2,6 +2,15 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.5.0] - 2026-12-14
+
+### Added
+- **Temporal Query Intent Routing (`core/temporal_ops.py`, `core/rerank.py`, `core/retrieval.py`)**: Pure-stdlib EN/ZH absolute & relative date parsing (`parse_absolute_date`, `resolve_relative_date`, `parse_query_temporal_intent`). Historical and time-range queries (`"when"`, `"2023"`, `"before/after"`, `"how long"`) automatically bypass recency-decay penalties.
+- **Score-Aware Adaptive Dense RRF & Subject/Speaker Anchors (`core/retrieval.py`, `core/lexical_norm.py`)**: Automatically shifts hybrid RRF weight toward dense cosine similarity on low-lexical-overlap conceptual/preference queries, and adds proper-noun subject anchor & dialogue speaker prefix parsing (`extract_dialogue_speaker`, `extract_all_subject_anchors`).
+- **Optional Local Cross-Encoder Reranker & Calibrated Abstention (`core/reranker_local.py`, `core/fidelity_gate.py`)**: Opt-in loopback `llama-server` Cross-Encoder reranking (`AdaptiveRetriever(..., cross_reranker=...)`, `tier2_hybrid_rerank`) and post-expansion protected-literal / speaker-predicate / rerank-floor calibrated abstention gate.
+- **Session Diversity Cap (`core/rerank.py`)**: Added `apply_session_diversity()` to cap same-session turns in Top-K so cross-session multi-hop evidence surfaces cleanly.
+- **Authoritative Benchmarks in `README.md` & `README.zh-CN.md`**: Published verified official **LongMemEval-S (150-QA stratified, `$0` local GPU)** results (**89.95% Recall@5 / 98.58% Hit@5 / 0.9022 NDCG@5 / 66.67% `_abs` abstention**, outperforming `naive_bm25` and `naive_dense`) alongside **LoCoMo-10** full-dialog results.
+
 ## [2.4.1] - 2026-12-14
 
 ### Fixed & Optimized

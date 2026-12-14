@@ -1,6 +1,6 @@
 # SynapseVault（突触记忆库）
 
-[English](README.md) | **简体中文** | [版本更新日志 (v2.4.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
+[English](README.md) | **简体中文** | [版本更新日志 (v2.5.0)](CHANGELOG.md) | [新手保姆级操作引导](docs/BEGINNER_GUIDE.zh-CN.md) | [完整操作手册](docs/USER_MANUAL.zh-CN.md) | [User Manual (EN)](docs/USER_MANUAL.md)
 
 **SynapseVault（突触记忆库）**（`llm-memory-local`）是一个面向多 Agent 编程工作流的**超越传统纯向量 RAG、本地优先、纯 Python 3.11+ 标准库、零第三方依赖**的结构化统一长期记忆中枢。
 
@@ -174,6 +174,29 @@ flowchart TD
 | **朴素最近窗口（Last-K）** | `16.7%` | `18.5%` | `0.0%` | `0.0%` | `100.0%` | `0.0%` | `0` | `0` | `0.00 ms` | `105` |
 
 - **规模压测（`python -m eval.battle.scale_bench`）**：在 `100 / 500 / 2,000 / 5,000` 条记忆下，Tier 0 均保持 **`100.0%` Recall@5**，P50 延迟 `8.5 / 12.5 / 56.8 / 211.7 ms`，SQLite 体积 `0.27 → 4.6 MB`，进程常驻内存 `12.6 → 27.4 MB`（`0 MB` 显存）。
+
+### 4. 官方 `LongMemEval-S` 零泄漏权威基准实测（`v2.5.0` · 150 题分层抽样 · `$0` 本地 GPU）
+
+基于 ICLR 2025 官方 **`LongMemEval-S`**（`xiaowu0162/longmemeval-cleaned`，单题 ~115k tokens / ~245 对话轮次）确定性 150 题分层子集，采用物理隔离盲录（Stage A 冻结 SQLite SHA-256）+ 全程本地推理（`Qwen3-Embedding-0.6B-Q8_0` + 可选 `bge-reranker-v2-m3-Q8_0`，零云端 API 费用）：
+
+| 参测基线 (`K=5`, `n=150` 官方分层) | Overall **Recall@5** | Overall **Hit@5** | Overall **NDCG@5** | `knowledge-update` R@5 | `single-session-preference` NDCG@5 | `temporal-reasoning` NDCG@5 | **`_abs` 拒答准确率** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `naive_bm25` | `86.82%` | `94.33%` | `0.8270` | `95.45%` | `0.5479` | `0.7590` | `0.0%` (0/9) |
+| `naive_dense` (`Qwen3-Embedding-0.6B`) | `87.70%` | `96.45%` | `0.8578` | `95.45%` | `0.7846` | `0.7277` | `0.0%` (0/9) |
+| **SynapseVault `Tier 0`（零模型 CPU）** | **`88.50%`** | `96.45%` | `0.8537` | **`97.73%`** | `0.5291` | `0.7811` | `0.0%` (0/9) |
+| **SynapseVault v2.5（混合检索 + 本地重排 + 校准拒答）** | **`89.95%`** | **`98.58%`** | **`0.9022`** | **`97.73%`** | **`0.8889`** | **`0.8210`** | **`66.67%`** (6/9) |
+
+- **核心结论**：即使零模型纯 CPU 的 **Tier 0 (`88.50%` Recall@5)** 也已同时超越 `naive_bm25` (`86.82%`) 与 `naive_dense` (`87.70%`)；开启 v2.5.0 自适应稠密 RRF + 可选本地 Cross-Encoder 重排 (`reranker_local.py`) + 校准拒答门控 (`fidelity_gate.py`) 后，**Recall@5 达 `89.95%`**、**Hit@5 达 `98.58%`**、**NDCG@5 达 `0.9022`（领先纯向量 `+0.0444`）**、**`_abs` 拒答率 `66.67%`**（纯向量/BM25 均为 `0%`），且 `$0` 云端成本。
+- **LoCoMo-10 全量对话实测（5,882 条原始对话，1,536 正样本 + 446 对抗题）**：引入时间意图路由 (`temporal_ops.py`) + 会话多样性 (`apply_session_diversity`) + 说话人归属校准拒答 (`fidelity_gate.py`) 后，全量原始对话 Hit@10 提升至 **`81.64%`（`+4.75 pp`）**，Cat 5 对抗误注入率直降 **`-39.01 pp`**（`95.29%` → `56.28%`）。
+
+---
+
+## `v2.5.0` 检索精度与跨平台加固亮点
+
+- **时间意图路由与历史免衰减（`core/temporal_ops.py`, `core/rerank.py`）**：纯标准库确定性解析中英文绝对/相对日期，识别历史/时间问句（`"when"`、`"2023"`、`"多久"`、`"之前/之后"`），自动关闭时间衰减惩罚，避免陈年关键事实被新闲聊淹没。
+- **分数感知自适应稠密 RRF 与主体锚点（`core/retrieval.py`, `core/lexical_norm.py`）**：在偏好/概念类低词面重叠查询下自动提升语义向量权重（`single-session-preference` NDCG@5 `0.7846` → **`0.8889`**），并支持专有名词锚点与对话说话人归属识别（`extract_dialogue_speaker`）。
+- **可选本地 Cross-Encoder 重排与校准拒答门控（`core/reranker_local.py`, `core/fidelity_gate.py`）**：支持本地环回 `llama-server` 零云费重排（`tier2_hybrid_rerank`）与受保护字面量/说话人谓词/重排阈值校准拒答（查无此据零字节输出）。
+- **会话多样性、缓存加速与 Windows UTF-8 根治**：`apply_session_diversity()` 防止同会话轮次挤占 Top-K；`VectorCacheStore` 零每读 SHA-256；词法 shortlist 后置 `clause_maxsim_score()`；全面根治中文 Windows GBK/cp936 下 MCP stdio/CLI/守护进程乱码与编码崩溃。
 
 ---
 

@@ -1,8 +1,8 @@
 # SynapseVault
 
-**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.4.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md) | [Changelog (v2.5.0)](CHANGELOG.md) | [Beginner Quick-Start Guide](docs/BEGINNER_GUIDE.md) | [Full User Manual](docs/USER_MANUAL.md) | [完整操作手册 (中文)](docs/USER_MANUAL.zh-CN.md)
 
-[![Release: v2.4.0](https://img.shields.io/badge/release-v2.4.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.4.0)
+[![Release: v2.5.0](https://img.shields.io/badge/release-v2.5.0-0ea5e9)](https://github.com/Krittof/SynapseVault/releases/tag/v2.5.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Dependencies: Zero](https://img.shields.io/badge/core%20deps-0%20(stdlib%20only)-10b981)](#design-philosophy--architecture)
 [![OS: Windows | Linux | macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-38bdf8)](#cross-platform-compatibility)
@@ -181,6 +181,29 @@ Full protocol, honest caveats (including zero-overlap cross-lingual Tier 0 ceili
 | **Naive Recency Window (Last-K)** | `16.7%` | `18.5%` | `0.0%` | `0.0%` | `100.0%` | `0.0%` | `0` | `0` | `0.00 ms` | `105` |
 
 - **Scale Curve (`python -m eval.battle.scale_bench`)**: At `100 / 500 / 2,000 / 5,000` memories, Tier 0 maintains **`100.0%` Recall@5**, `8.5 / 12.5 / 56.8 / 211.7 ms` P50 latency, `0.27 → 4.6 MB` SQLite disk size, and `12.6 → 27.4 MB` RSS (`0 MB` VRAM).
+
+### 4. Official `LongMemEval-S` Zero-Leakage Benchmark (`v2.5.0` · 150 Stratified Questions · `$0` Local GPU)
+
+Evaluated on a deterministic 150-question stratified slice of the official ICLR 2025 **`LongMemEval-S`** dataset (`xiaowu0162/longmemeval-cleaned`, ~115k tokens / ~245 turn-pairs per question, physically blind Stage-A ingestion into isolated SHA-256-frozen SQLite DBs, `$0` cloud API cost using local `Qwen3-Embedding-0.6B-Q8_0` + optional `bge-reranker-v2-m3-Q8_0`):
+
+| Baseline (`K=5`, `n=150` Official Stratified) | Overall **Recall@5** | Overall **Hit@5** | Overall **NDCG@5** | `knowledge-update` R@5 | `single-session-preference` NDCG@5 | `temporal-reasoning` NDCG@5 | **`_abs` Abstention** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `naive_bm25` | `86.82%` | `94.33%` | `0.8270` | `95.45%` | `0.5479` | `0.7590` | `0.0%` (0/9) |
+| `naive_dense` (`Qwen3-Embedding-0.6B`) | `87.70%` | `96.45%` | `0.8578` | `95.45%` | `0.7846` | `0.7277` | `0.0%` (0/9) |
+| **SynapseVault `Tier 0` (0-Model CPU)** | **`88.50%`** | `96.45%` | `0.8537` | **`97.73%`** | `0.5291` | `0.7811` | `0.0%` (0/9) |
+| **SynapseVault v2.5 (`Hybrid + Local Rerank + Fidelity Gate`)** | **`89.95%`** | **`98.58%`** | **`0.9022`** | **`97.73%`** | **`0.8889`** | **`0.8210`** | **`66.67%`** (6/9) |
+
+- **Key Takeaway**: Even zero-model CPU **Tier 0 (`88.50%` Recall@5)** outperforms both `naive_bm25` (`86.82%`) and `naive_dense` (`87.70%`). Enabling v2.5.0's adaptive dense RRF blend + optional local Cross-Encoder (`reranker_local.py`) + calibrated abstention (`fidelity_gate.py`) pushes **Recall@5 to `89.95%`**, **Hit@5 to `98.58%`**, **NDCG@5 to `0.9022` (`+0.0444` over dense)**, and **`_abs` abstention accuracy to `66.67%`** (vs `0.0%` on naive baselines) at `$0` API cost.
+- **LoCoMo-10 Full-Dialog Benchmark (5,882 raw turns, 1,536 pos + 446 adversarial QAs)**: Adding v2.5.0 temporal intent routing (`temporal_ops.py`) + session diversity (`apply_session_diversity`) + speaker-attributed calibrated abstention (`fidelity_gate.py`) lifts full-dialog Hit@10 from `76.89%` → **`81.64%`** (`+4.75 pp`) and cuts Cat 5 adversarial false-injection rate by **`-39.01 pp`** (`95.29%` → `56.28%`, `0.99` avg false items).
+
+---
+
+## What's New in `v2.5.0` (Retrieval Accuracy & Cross-Platform Hardening)
+
+- **Temporal Query Intent Routing (`core/temporal_ops.py`, `core/rerank.py`)**: Deterministically parses EN/ZH absolute & relative dates and detects historical/temporal queries (`"when"`, `"2023"`, `"before/after"`, `"how long"`), automatically bypassing recency-decay penalties so older ground-truth facts stay top-ranked.
+- **Score-Aware Adaptive Dense RRF & Proper-Noun Anchors (`core/retrieval.py`, `core/lexical_norm.py`)**: Automatically shifts hybrid RRF weight toward dense vectors on conceptual/preference queries with low lexical overlap (`single-session-preference` NDCG@5 `0.7846` → **`0.8889`**), plus proper-noun subject anchor & dialogue speaker attribution (`extract_dialogue_speaker`).
+- **Optional Local Cross-Encoder Reranker & Calibrated Abstention (`core/reranker_local.py`, `core/fidelity_gate.py`)**: Opt-in loopback `llama-server` Cross-Encoder reranking (`tier2_hybrid_rerank`, `$0` cloud) and post-expansion protected-literal / speaker-predicate / rerank-floor abstention gate (0 dynamic bytes on ungrounded/adversarial queries).
+- **Session Diversity Cap & Fast-Path Optimizations (`core/rerank.py`, `core/vector_cache.py`, `clients/mcp_stdio.py`)**: `apply_session_diversity()` prevents same-session turns from crowding Top-K; zero per-read SHA-256 in `VectorCacheStore`; deferred `clause_maxsim_score()` after BM25 shortlisting; and full Windows GBK/cp936 UTF-8 hardening across MCP stdio, CLI, and daemon.
 
 ---
 
