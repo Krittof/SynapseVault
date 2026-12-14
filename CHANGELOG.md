@@ -2,6 +2,16 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.4.1] - 2026-12-14
+
+### Fixed & Optimized
+- **Windows Non-UTF-8 (GBK/cp936) MCP stdio / CLI / Daemon UTF-8 Hardening (`clients/mcp_stdio.py`, `clients/cli.py`, `server/daemon.py`)**:
+  - `serve_stdio()` now writes UTF-8 encoded bytes directly to `sys.stdout.buffer` when `sink is None`, preventing Chinese/Unicode mojibake and `UnicodeEncodeError` when hosts launch MCP without `PYTHONUTF8=1`.
+  - Added `reconfigure(encoding="utf-8", errors="replace")` at CLI and daemon entry points with subprocess `PYTHONUTF8=0` regression tests (`tests/test_win_utf8_stdio.py`).
+- **Retrieval & VectorCache Fast-Path (`core/vector_cache.py`, `core/retrieval.py`)**:
+  - Eliminated per-read SHA-256 hashing on cached vectors, checked in-memory LRU before SQLite in `VectorCacheStore.get_batch()`, and raised default LRU capacity to `2048`.
+  - Deferred `clause_maxsim_score()` until after BM25+exact shortlisting (`pool = scored[:max(limit*4, 24)]`), reducing lexical CPU work on large vaults with identical ranking output.
+
 ## [2.4.0] - 2026-12-07
 
 ### Added

@@ -223,8 +223,7 @@ class AdaptiveRetriever:
                     exact += 1.5 * (hits / len(q_ids))
             raw_score = bm25 + exact
             if raw_score > 0.0:
-                maxsim = clause_maxsim_score(q_norm, q_set, q_ids, row["content"], row.get("search_terms") or [])
-                scored.append((row, raw_score, maxsim))
+                scored.append((row, raw_score))
 
         scored.sort(key=lambda x: x[1], reverse=True)
         pool = scored[: max(limit * 4, 24)]
@@ -232,7 +231,8 @@ class AdaptiveRetriever:
             return []
         max_lex = max(item[1] for item in pool) or 1.0
         reranked = []
-        for row, lex, maxsim in pool:
+        for row, lex in pool:
+            maxsim = clause_maxsim_score(q_norm, q_set, q_ids, row["content"], row.get("search_terms") or [])
             combined = 0.60 * (lex / max_lex) + 0.40 * maxsim
             if project_boost_scope and row.get("scope") == project_boost_scope:
                 combined *= PROJECT_SCOPE_BOOST

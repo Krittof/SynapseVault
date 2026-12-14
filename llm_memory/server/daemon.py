@@ -367,6 +367,12 @@ def run_daemon(
     token_path: str | Path | None = None,
     print_ready: bool = True,
 ) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if host not in LOOPBACK_HOSTS:
         raise ValueError(f"Refusing non-loopback bind host: {host}")
     ddir = resolve_data_dir(data_dir)

@@ -506,6 +506,12 @@ def _run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     try:
         return _run_cli(argv)
     except FileNotFoundError as exc:

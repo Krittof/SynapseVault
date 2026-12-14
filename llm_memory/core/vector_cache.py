@@ -16,7 +16,7 @@ from .validators import build_scope_filter_sql, scope_matches_patterns
 
 MAX_VECTOR_DIM = 4096
 MIN_VECTOR_DIM = 16
-DEFAULT_VECTOR_CACHE_SIZE = 512
+DEFAULT_VECTOR_CACHE_SIZE = 2048
 
 
 def logical_embedding_fingerprint(
@@ -91,7 +91,7 @@ class VectorCacheStore:
         self.db = db
         self._lock = threading.Lock()
         self.limit = max(0, int(max_cached_vectors))
-        self._cache: OrderedDict[tuple[int, str, int, bytes], array] = OrderedDict()
+        self._cache: OrderedDict[tuple[int, str, int], array] = OrderedDict()
 
     def __len__(self) -> int:
         return len(self._cache)
@@ -99,7 +99,7 @@ class VectorCacheStore:
     def _put(self, memory_id: int, fp: str, ver: int, blob: bytes, arr: array) -> None:
         if self.limit <= 0:
             return
-        key = (memory_id, fp, ver, hashlib.sha256(blob).digest()[:16])
+        key = (memory_id, fp, ver)
         with self._lock:
             self._cache[key] = arr
             self._cache.move_to_end(key)
@@ -191,10 +191,24 @@ class VectorCacheStore:
         if not wanted:
             return {}
         out: dict[int, array] = {}
-        ids = list(wanted)
+        missing_ids: list[int] = []
+        if self.limit > 0:
+            with self._lock:
+                for mid, ver in wanted.items():
+                    ckey = (mid, fp, ver)
+                    arr = self._cache.get(ckey)
+                    if arr is not None:
+                        self._cache.move_to_end(ckey)
+                        out[mid] = arr
+                    else:
+                        missing_ids.append(mid)
+        else:
+            missing_ids = list(wanted)
+        if not missing_ids:
+            return out
         with self.db.read() as conn:
-            for start in range(0, len(ids), 400):
-                chunk = ids[start : start + 400]
+            for start in range(0, len(missing_ids), 400):
+                chunk = missing_ids[start : start + 400]
                 placeholders = ",".join("?" for _ in chunk)
                 rows = conn.execute(
                     f"SELECT memory_id, content_version, dim, vector FROM embedding_cache "
@@ -206,18 +220,10 @@ class VectorCacheStore:
                     if wanted.get(mid) != ver:
                         continue
                     blob = bytes(r["vector"])
-                    ckey = (mid, fp, ver, hashlib.sha256(blob).digest()[:16])
-                    arr = None
-                    if self.limit > 0:
-                        with self._lock:
-                            arr = self._cache.get(ckey)
-                            if arr is not None:
-                                self._cache.move_to_end(ckey)
+                    arr = decode_vector(blob, int(r["dim"]))
                     if arr is None:
-                        arr = decode_vector(blob, int(r["dim"]))
-                        if arr is None:
-                            continue
-                        self._put(mid, fp, ver, blob, arr)
+                        continue
+                    self._put(mid, fp, ver, blob, arr)
                     out[mid] = arr
         return out
 

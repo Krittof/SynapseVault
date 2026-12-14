@@ -337,6 +337,7 @@ class MCPStdioHandler:
 
 def serve_stdio(handler: MCPStdioHandler, source: Any = None, sink: Any = None) -> None:
     inp = source if source is not None else sys.stdin.buffer
+    raw_out = None if sink is not None else getattr(sys.stdout, "buffer", None)
     out = sink if sink is not None else sys.stdout
     while True:
         raw = inp.readline(MAX_LINE + 1)
@@ -350,11 +351,22 @@ def serve_stdio(handler: MCPStdioHandler, source: Any = None, sink: Any = None) 
         except json.JSONDecodeError:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if resp is not None:
-            out.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            out.flush()
+            text_line = json.dumps(resp, ensure_ascii=False) + "\n"
+            if raw_out is not None:
+                raw_out.write(text_line.encode("utf-8"))
+                raw_out.flush()
+            else:
+                out.write(text_line)
+                out.flush()
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description="DSHMemory v2 (llm-memory-local) standard MCP stdio server")
     parser.add_argument("--origin", default=None, help=f"Loopback daemon origin (default http://{DEFAULT_HOST}:{DEFAULT_PORT})")
     parser.add_argument("--hub", default=None, help="Optional HTTPS remote Hub base URL (forward-compatible slot)")
