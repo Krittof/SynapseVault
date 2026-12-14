@@ -1,8 +1,8 @@
-# SynapseVault 完整操作手册（v2.3.0）
+# SynapseVault 完整操作手册（v2.5.0）
 
 [English Version](USER_MANUAL.md) | [新手保姆级引导](BEGINNER_GUIDE.zh-CN.md) | [返回项目主页](../README.zh-CN.md)
 
-本手册涵盖 **SynapseVault（突触记忆库）v2.3.0** 的日常运维、管理面板 UI（含可折叠侧边栏、实时计数角标与 **0-Token 反思体检去重卡片**）、**7 大 Agent 分步接入配置（Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / 豆包桌面端）**、**项目/全局公平保障位与新会话首轮滚动 `handoff` 顺延**、**单源 Playbook 自动展开**、Direct-DB 停机离线兜底、可选本地小模型下载源与 AI 一句话部署、全部 CLI 命令（含 `handoff` / `reflect`）、21 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、模块化记忆包卸挂与加密备份恢复流程。
+本手册涵盖 **SynapseVault（突触记忆库）v2.5.0** 的日常运维、管理面板 UI（含可折叠侧边栏、顶栏一键刷新、实时计数角标与 **0-Token 反思体检去重卡片**）、**7 大 Agent 分步接入配置（Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / 豆包桌面端）**、**v2.5.0 检索与精准度升级（时间意图路由、自适应向量 RRF 融合、可选本地 Cross-Encoder 重排、同会话多样性限流、校准拒答闸门与 Windows GBK UTF-8 零乱码修复）**、**项目/全局公平保障位与新会话首轮滚动 `handoff` 顺延**、**单源 Playbook 自动展开**、Direct-DB 停机离线兜底、可选本地小模型下载源与 AI 一句话部署、全部 CLI 命令（含 `handoff` / `reflect`）、21 个 MCP 工具、全自动全局升格、大规模批量纠错与回滚、模块化记忆包卸挂与加密备份恢复流程。
 
 ---
 
@@ -264,3 +264,22 @@ python -m llm_memory.clients.cli migrate --v1-db /path/to/old.sqlite3
 | 客户端报 `403 client_unmounted` | 在 WebUI「⚡ Agent 挂载」中该客户端的开关被关掉了，重新拨开绿色开关秒恢复。 |
 | 想临时暂停全部记忆注入与写入 | 在 WebUI 顶部点全局暂停，或调用 `POST /v1/pause {"paused": true}`；恢复时设为 `false`。 |
 | 想把全部记忆迁移到新电脑 | 使用 `backup create --mode passphrase` 生成加密热备份，在新电脑执行 `backup restore` 即可完整还原记忆、版本链、关系、墓碑与审计记录。 |
+| 中文 Windows 下 MCP stdio / CLI 返回中文乱码或编码报错 | 已在 `v2.4.1+` 彻底修复：`mcp_stdio` 直接向 `sys.stdout.buffer` 写入 UTF-8 字节，CLI/守护进程启动时强制 UTF-8 `reconfigure`，即使宿主在 `cp936`/GBK 且 `PYTHONUTF8=0` 下也不再乱码。 |
+
+---
+
+## 7. v2.4.1 – v2.5.0 核心升级与实测基准
+
+- **Windows GBK / 非 UTF-8 彻底防乱码（`v2.4.1`）**：`mcp_stdio` 直接向 `sys.stdout.buffer` 写入 UTF-8 字节，CLI 与守护进程入口统一 `reconfigure(encoding="utf-8", errors="replace")`，且自动生成的 stdio 配置模板内置 `"PYTHONUTF8": "1"` 双保险。
+- **零哈希向量缓存与延迟精排（`v2.4.1`）**：`VectorCache` 默认启用 `2048` 容量内存 LRU（按 `(memory_id, fp, content_version)` 索引，消除每次读取的 SHA-256 计算），并将 `clause_maxsim_score` 延后至词法初筛后执行。
+- **时间意图路由（`v2.5.0`，`temporal_ops.py`）**：自动识别历史/时间类问题（如年份、年月、`when`、时长、`before`/`after`），自动关闭新近度衰减，避免历史事实被时间惩罚压低。
+- **自适应向量 RRF 融合与同会话多样性（`v2.5.0`）**：当词法匹配度偏低（`top_lex_msim < 0.35`，如偏好/概念类问句）时自动提高向量语义权重；Top-5 增加同会话前缀限流，防止单一长对话挤占跨会话证据。
+- **可选本地 Cross-Encoder 重排与校准拒答闸门（`v2.5.0`）**：通过 `reranker_local.py` 支持本地回环 `llama-server --reranking`（如 `bge-reranker-v2-m3-Q8_0`），配合 `fidelity_gate.py`（说话人归属校验 + 谓词锚点覆盖 + Cross-Encoder 下限）拦截不可回答/诱导问题中的误注入。
+
+### 实测本地零费用基准（`$0` API 成本）
+
+| 权威基准 | 检索引擎配置 | 核心实测结果 |
+| :--- | :--- | :--- |
+| **ICLR 2025 `LongMemEval-S`（150-QA，`K=5`）** | `ours_tier0`（零模型纯 CPU） | Recall@5 **`88.50%`** · Hit@5 `96.45%` · NDCG@5 `0.8537` |
+| **ICLR 2025 `LongMemEval-S`（150-QA，`K=5`）** | `ours_hybrid_rerank`（本地 `Qwen3-Embed-0.6B` + `bge-reranker-v2-m3`） | Recall@5 **`89.95%`** · Hit@5 **`98.58%`** · NDCG@5 **`0.9022`** · 拒答 `_abs` **`66.67%`**（BM25/Dense 为 `0.0%`） |
+| **LoCoMo-10 全量原始对话（5,882 轮）** | `v2.5.0` 混合检索 + 本地重排 + 拒答闸门 | 正样本 Hit@1/5/10 **`59.44% / 75.85% / 81.64%`** · Cat 5 误注入 **`56.28%`**（较基线下降 `-39.01 pp`） |

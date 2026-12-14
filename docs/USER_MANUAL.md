@@ -1,8 +1,8 @@
-# SynapseVault Full User & Operations Manual (v2.3.0)
+# SynapseVault Full User & Operations Manual (v2.5.0)
 
 [简体中文版](USER_MANUAL.zh-CN.md) | [Beginner Quick-Start Guide](BEGINNER_GUIDE.md) | [Back to README](../README.md)
 
-This manual covers daily operations for **SynapseVault (`llm-memory-local`) v2.3.0**, including the Web Console UI (with collapsible sidebar, live count badges, and the **0-Token Reflection Hygiene card**), **step-by-step setup for all 7 supported Agents (Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / Doubao Desktop)**, **fair project/global guaranteed slots & gated Turn-1 rolling `handoff` continuity**, **single-source Playbook expand cues**, Direct-DB offline fallback, optional local embedding model links & one-sentence AI deploy prompt, CLI subcommands (including `handoff` / `reflect`), all 21 MCP tools, full-auto global promotion & leak guardrails, two-phase bulk remediation with rollback, modular project/topic packs, and encrypted hot backups.
+This manual covers daily operations for **SynapseVault (`llm-memory-local`) v2.5.0**, including the Web Console UI (with collapsible sidebar, live count badges, topbar refresh, and the **0-Token Reflection Hygiene card**), **step-by-step setup for all 7 supported Agents (Antigravity / Cursor / Claude / Codex / `dsh` / WorkBuddy / Doubao Desktop)**, **v2.5.0 retrieval upgrades (temporal intent routing, adaptive dense RRF, optional local Cross-Encoder reranking, session diversity, calibrated abstention, and Windows GBK UTF-8 stdio safety)**, **fair project/global guaranteed slots & gated Turn-1 rolling `handoff` continuity**, **single-source Playbook expand cues**, Direct-DB offline fallback, optional local embedding model links & one-sentence AI deploy prompt, CLI subcommands (including `handoff` / `reflect`), all 21 MCP tools, full-auto global promotion & leak guardrails, two-phase bulk remediation with rollback, modular project/topic packs, and encrypted hot backups.
 
 ---
 
@@ -263,3 +263,22 @@ Whenever an Agent acts on stale or incorrect memory:
 | `HTTP 403 client_unmounted` | That Agent's switch was paused in **⚡ Agent Mounts**; toggle it back ON to resume immediately. |
 | Need an instant global kill-switch | Toggle global pause in the WebUI header or call `POST /v1/pause {"paused": true}`. |
 | Moving your vault to a new machine | Run `backup create --mode passphrase`, transfer the encrypted `.bak` file, and run `backup restore` on the new machine. |
+| Garbled Chinese / Unicode output in Windows MCP stdio or CLI | Fixed in `v2.4.1+`: `mcp_stdio` writes UTF-8 directly to `sys.stdout.buffer` and CLI/daemon force UTF-8 `reconfigure` even under Windows `cp936`/GBK with `PYTHONUTF8=0`. |
+
+---
+
+## 7. What's New in v2.4.1 – v2.5.0 & Verified Benchmarks
+
+- **Windows GBK / Non-UTF-8 Safety (`v2.4.1`)**: `mcp_stdio` writes strict UTF-8 bytes directly to `sys.stdout.buffer` (plus `reconfigure(encoding="utf-8", errors="replace")` in CLI/daemon and `"PYTHONUTF8": "1"` in generated stdio templates), preventing mojibake and `UnicodeEncodeError` on Chinese Windows.
+- **Fast Vector & Lexical Shortlist (`v2.4.1`)**: `VectorCache` uses an in-memory LRU (`2048` entries) keyed by `(memory_id, fp, content_version)` with zero per-read SHA-256 hashing; `clause_maxsim_score` is deferred until after the lexical shortlist.
+- **Temporal Intent Routing (`v2.5.0`, `temporal_ops.py`)**: Automatically detects historical/temporal queries (`when`, years, month+year, duration, `before`/`after`) and disables recency decay so older events are not penalized.
+- **Adaptive Score-Aware Dense RRF & Session Diversity (`v2.5.0`)**: Automatically raises dense semantic weight when lexical overlap is low (`top_lex_msim < 0.35`) to improve conceptual/preference recall, and applies session-prefix diversity in Top-5 to prevent single-session crowding.
+- **Optional Local Cross-Encoder Reranker & Calibrated Abstention (`v2.5.0`)**: Supports loopback `llama-server --reranking` (e.g. `bge-reranker-v2-m3-Q8_0`) via `reranker_local.py`, paired with `fidelity_gate.py` (speaker-prefix attribution + predicate grounding + Cross-Encoder abstention floor) to block false injections on unanswerable queries.
+
+### Verified Local-Only Benchmark Summary (`$0` API Cost)
+
+| Benchmark | Pipeline | Key Result |
+| :--- | :--- | :--- |
+| **ICLR 2025 `LongMemEval-S` (150-QA, `K=5`)** | `ours_tier0` (0-model CPU) | Recall@5 **`88.50%`** · Hit@5 `96.45%` · NDCG@5 `0.8537` |
+| **ICLR 2025 `LongMemEval-S` (150-QA, `K=5`)** | `ours_hybrid_rerank` (local `Qwen3-Embed-0.6B` + `bge-reranker-v2-m3`) | Recall@5 **`89.95%`** · Hit@5 **`98.58%`** · NDCG@5 **`0.9022`** · `_abs` **`66.67%`** (vs `0.0%` BM25/Dense) |
+| **LoCoMo-10 Full-Dialog (5,882 raw turns)** | `v2.5.0` Hybrid + Rerank + Abstention | Pos Hit@1/5/10 **`59.44% / 75.85% / 81.64%`** · Cat 5 False Inject **`56.28%`** (`-39.01 pp` vs baseline) |
