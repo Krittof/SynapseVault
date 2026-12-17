@@ -13,6 +13,8 @@
 
 Stop repeating your preferences, architecture decisions, and debugging lessons every time you switch between **Cursor**, **Claude Code**, **OpenAI Codex**, **Antigravity**, **DeepSeek Harness (`dsh`)**, **WorkBuddy (Tencent)**, **Doubao Desktop**, or any MCP-compatible AI assistant.
 
+If SynapseVault helps you, you can [support its development and maintenance on Afdian (爱发电)](https://afdian.com/a/synapsevault).
+
 > [!IMPORTANT]
 > **Daemon Autostart & Direct-DB Offline Fallback (`v2.2.0`)**: Starting in `v2.2.0`, MCP (`mcp_stdio`) and Hook (`hook_inject`) automatically fall back to direct local SQLite when the daemon is stopped (if `LLM_MEMORY_DATA_DIR` / `--data-dir` or default path is present). Enabling **Background Autostart on Login** (no admin required, headless, `~17–25 MB` RAM, `0 MB` VRAM) in the Web Console login modal or **Settings -> Startup & Background Daemon** is still strongly recommended for the Web Console, scheduled LLM Auto-Curator, and sub-10ms warm recall.
 

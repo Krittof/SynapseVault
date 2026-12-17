@@ -6,6 +6,8 @@
 
 让你在 **Cursor**、**Claude Code**、**OpenAI Codex**、**Antigravity**、**DeepSeek Harness (`dsh`)**、**WorkBuddy（腾讯）**、**豆包桌面端 (Doubao)** 及任意 MCP 客户端之间自由切换，不再反复重复你的个人习惯、项目架构决策和排错结论。
 
+如果 SynapseVault 对你有帮助，欢迎[通过爱发电支持项目的持续开发和维护](https://afdian.com/a/synapsevault)。
+
 > [!IMPORTANT]
 > **守护进程常驻与 Direct-DB 离线兜底（`v2.2.0`）**：`v2.2.0` 起，MCP (`mcp_stdio`) 与 Hook (`hook_inject`) 在配置了 `LLM_MEMORY_DATA_DIR` / `--data-dir` 时，若本地守护进程未运行会**自动降级直连本地 SQLite 离线兜底**。但仍强烈建议在 Web 控制台登录弹窗或 **「设置 → 开机自启与后台常驻」** 中一键开启**开机后台自启**（免管理员权限、无黑框、仅占 `~17–25 MB` 内存、0 显存），以保持 Web 控制台、定时 LLM 自动整理与毫秒级热召回始终在线。
 
