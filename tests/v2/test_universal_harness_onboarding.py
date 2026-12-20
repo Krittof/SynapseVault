@@ -171,16 +171,16 @@ class TestUniversalHarnessOnboarding(unittest.TestCase):
             _, _, md_msgs = extract_generic_file(root / "notes.md")
             self.assertEqual(md_msgs, ["所有接口强制启用 mTLS 认证"])
 
-            # End-to-end discover_local_sessions(..., include_hints=True)
+            # End-to-end discover_local_sessions(..., include_hints=True) using a non-builtin custom slug
             sessions, _roots, scan_hints = discover_local_sessions(
-                agent_filter="qoder",
-                extra_roots=[{"agent": "qoder", "path": str(root)}],
+                agent_filter="custom-vscdb",
+                extra_roots=[{"agent": "custom-vscdb", "path": str(root)}],
                 limit=20,
                 include_hints=True,
             )
             self.assertEqual(len(sessions), 2)
-            self.assertIn("qoder", scan_hints)
-            self.assertEqual(scan_hints["qoder"][0]["code"], "vscdb_detected")
+            self.assertIn("custom-vscdb", scan_hints)
+            self.assertEqual(scan_hints["custom-vscdb"][0]["code"], "vscdb_detected")
 
 
 if __name__ == "__main__":

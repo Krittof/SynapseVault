@@ -29,6 +29,13 @@ from .session_extractors import (
     read_cursor_vscdb_sessions,
 )
 from .session_extractors_generic import collect_custom_agent_files, extract_generic_file
+from .session_extractors_qoder import (
+    canonicalize_qoder_client,
+    collect_qoder_files,
+    extract_qoder,
+    extract_qoder_turns,
+    is_link_or_junction,
+)
 from .session_extractors_workbuddy import extract_workbuddy
 from .store import MemoryStore, slugify_workspace
 
@@ -77,11 +84,15 @@ def _dedup_paths(paths: list[Path]) -> list[Path]:
     out: list[Path] = []
     for p in paths:
         try:
-            rp = p.expanduser().resolve()
+            exp = p.expanduser()
+            if is_link_or_junction(exp):
+                continue
+            rp = exp.resolve()
+            exists = rp.exists()
         except OSError:
             continue
         key = str(rp).casefold()
-        if key not in seen and rp.exists():
+        if key not in seen and exists:
             seen.add(key)
             out.append(rp)
     return out
@@ -135,7 +146,14 @@ def _resolve_agent_roots(extra_roots: list[dict[str, str]] | None = None) -> dic
     else:
         wb.append(home / ".workbuddy")
 
+    qoder: list[Path] = [home / ".qoder-cn", home / ".qoder"]
+    for env in ("QODER_CONFIG_DIR", "QODER_HOME", "QODER_CN_HOME"):
+        v = os.environ.get(env, "").strip()
+        if v:
+            qoder.append(Path(v).expanduser())
+
     mapping: dict[str, list[Path]] = {
+        "qoder": qoder,
         "workbuddy": wb,
         "antigravity": agy,
         "codex": codex,
@@ -146,7 +164,7 @@ def _resolve_agent_roots(extra_roots: list[dict[str, str]] | None = None) -> dic
     for item in extra_roots or []:
         if not isinstance(item, dict):
             continue
-        ag = str(item.get("agent") or "custom").strip().lower() or "custom"
+        ag = canonicalize_qoder_client(str(item.get("agent") or "custom").strip().lower() or "custom")
         raw_p = str(item.get("path") or "").strip()
         if raw_p:
             mapping.setdefault(ag, []).append(Path(raw_p).expanduser())
@@ -291,8 +309,14 @@ def _collect_candidates(
     for p in claude_files[:limit_per_agent]:
         found.append(SessionCandidate("claude", p, mtime=p.stat().st_mtime))
 
+    for p in collect_qoder_files(roots_by_agent.get("qoder", []), limit=limit_per_agent):
+        try:
+            found.append(SessionCandidate("qoder", p, mtime=p.stat().st_mtime))
+        except OSError:
+            continue
+
     # 6. Any custom / additional agents configured in extra_roots or custom_dir (bounded & noise-filtered)
-    builtin = {"antigravity", "codex", "dsh", "cursor", "claude", "workbuddy"}
+    builtin = {"antigravity", "codex", "dsh", "cursor", "claude", "workbuddy", "qoder"}
     scan_hints: dict[str, list[dict[str, str]]] = {}
     for ag, roots in roots_by_agent.items():
         if ag in builtin:
@@ -319,6 +343,8 @@ def _extract_candidate(cand: SessionCandidate, *, max_msgs: int = 200) -> tuple[
         return extract_cursor_jsonl(cand.path, max_msgs=max_msgs)
     if cand.agent == "workbuddy":
         return extract_workbuddy(cand.path, max_msgs=max_msgs)
+    if cand.agent == "qoder":
+        return extract_qoder(cand.path, max_msgs=max_msgs)
     return extract_generic_file(cand.path, max_msgs=max_msgs)
 
 
@@ -340,8 +366,9 @@ def discover_local_sessions(
     )
     items: list[dict[str, Any]] = []
     counts_by_agent: dict[str, int] = {}
+    eff_filter = canonicalize_qoder_client(agent_filter) if (agent_filter and agent_filter != "all") else agent_filter
     for cand in cands:
-        if agent_filter and agent_filter != "all" and cand.agent != agent_filter:
+        if eff_filter and eff_filter != "all" and cand.agent != eff_filter:
             continue
         if counts_by_agent.get(cand.agent, 0) >= per_agent_cap:
             continue

@@ -42,8 +42,16 @@ def parse_json_object(raw_text: str) -> dict[str, Any]:
 
 CURATOR_SYSTEM_PROMPT = """You are a precise long-term memory curator for an AI coding assistant.
 Given raw chat excerpts from a staging inbox plus summaries of existing project & personal memories,
-distill ONLY durable, high-value atomic memories. Skip transient chitchat, greetings, raw stack traces,
-or one-off commands.
+distill ONLY durable, high-value atomic rules, facts, decisions, pitfalls+fixes, and stable preferences.
+Skip transient chitchat, greetings, raw stack traces, or one-off commands.
+
+STRICT ANTI-ECHO RULE (CRITICAL):
+- NEVER emit conversational restatements starting with:
+  "用户要求…", "用户会…", "用户希望…", "用户认为…", "用户反馈…", "用户询问…",
+  "The user asked...", "The user wants...", "The user requested...", "User asked...".
+- BAD: "用户要求检查并修复数据库重启后索引丢失的问题"
+- GOOD: "Migrations must preserve schema triggers and indexes cleanly across close and reopen."
+- Put truly disposable noise IDs in `skip_inbox_ids`; do NOT paraphrase one-off requests into memories.
 
 Scope routing rules (CRITICAL):
 - Set "scope": "personal" ONLY if the fact remains useful in a brand-new unrelated project or daily chat
@@ -67,12 +75,13 @@ Return ONLY valid JSON with this exact schema:
 {
   "memories": [
     {
-      "content": "Concise, self-contained factual statement (max 400 chars)",
+      "content": "Concise, self-contained factual statement or durable rule (max 400 chars)",
       "scope": "personal" | "<current_project_scope>",
       "kind": "user_profile" | "episode" | "transient",
       "topic": "short-topic-slug",
       "source_authority": "human_verified" | "code_observed" | "doc_extracted" | "agent_inferred",
-      "search_terms": ["bilingual", "keywords", "中英检索词"]
+      "search_terms": ["bilingual", "keywords", "中英检索词"],
+      "source_inbox_ids": [123]
     }
   ],
   "relations": [
@@ -82,9 +91,20 @@ Return ONLY valid JSON with this exact schema:
       "relation_type": "supersedes" | "contradicts" | "related" | "depends_on" | "elaborates"
     }
   ],
-  "skip_inbox_ids": [123]
+  "skip_inbox_ids": [124]
 }
 Never invent facts not present in the inbox. Never include API keys, passwords, or tokens."""
+
+_ECHO_PREFIX_RE = re.compile(
+    r"^\s*(?:用户(?:要求|会|希望|认为|反馈|询问|指出|让助手|提到|打算|计划|表示)|"
+    r"(?:the\s+)?user\s+(?:asked|wants|requested|prefers?\s+to\s+fix|said|reported|mentioned)\b)",
+    re.I,
+)
+
+
+def is_echo_restatement(content: str) -> bool:
+    """Detect low-value prompt-restatement echoes that should be rewritten rather than committed verbatim."""
+    return bool(_ECHO_PREFIX_RE.match(str(content or "")))
 
 # Deterministic leak & machine-environment config detectors (handles `\` and `/`, CJK-adjacent tokens)
 _WIN_ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[/\\][^\s`'\"<>|]{2,}")
@@ -213,6 +233,8 @@ def sanitize_curated_batch(
         terms = [str(x).strip() for x in (m.get("search_terms") if isinstance(m.get("search_terms"), list) else []) if str(x).strip()][:12]
         combined = " ".join([content, topic_clean, " ".join(terms)])
 
+        src_ids_raw = m.get("source_inbox_ids")
+        src_ids = [x for x in src_ids_raw if type(x) is int and x > 0] if isinstance(src_ids_raw, list) else []
         clean_item = {
             "content": content[:1200],
             "scope": norm_sc,
@@ -222,7 +244,11 @@ def sanitize_curated_batch(
             "pinned": False,
             "session_ref": f"batch:{batch_id}",
             "search_terms": terms,
+            **({"source_inbox_ids": src_ids} if src_ids else {}),
         }
+
+        if is_echo_restatement(content):
+            continue
 
         if cur_sc.startswith("project:") and norm_sc in ("personal", env_sc):
             if detect_project_slug_leak(combined, cur_sc) is not None:

@@ -305,12 +305,19 @@ def assemble_recall_packet_entries(
         *[{**it, "slot_type": "dynamic"} for it in dynamic_results],
     ]
     dedup: list[dict[str, Any]] = []
-    seen: set[int] = set()
+    dedup_by_id: dict[int, dict[str, Any]] = {}
+    score_keys = ("rerank_score", "cosine", "lexical_score", "raw_lexical", "clause_maxsim")
     for it in merged_raw:
         mid = int(it["id"])
-        if mid in seen or (it["slot_type"] == "dynamic" and include_pinned and it["kind"] == "persona"):
+        if mid in dedup_by_id:
+            prev = dedup_by_id[mid]
+            for sk in score_keys:
+                if prev.get(sk) is None and it.get(sk) is not None:
+                    prev[sk] = it[sk]
             continue
-        seen.add(mid)
+        if it["slot_type"] == "dynamic" and include_pinned and it["kind"] == "persona":
+            continue
+        dedup_by_id[mid] = it
         dedup.append(it)
     cmap = build_conflict_map([int(it["id"]) for it in dedup], relations)
     final_list = protect_conflict_pairs(dedup[:eff_limit], dedup, eligible_by_id, cmap, eff_limit)
@@ -351,6 +358,10 @@ def assemble_recall_packet_entries(
             "scope": item["scope"], "kind": item["kind"], "topic": str(item.get("topic") or ""),
             "source_authority": item.get("source_authority", "agent_inferred"),
             "score": item.get("score"), "match_channel": item.get("match_channel"), "slot_type": slot_type,
+            "rerank_score": item.get("rerank_score"),
+            "cosine": item.get("cosine"),
+            "lexical_score": item.get("lexical_score") if item.get("lexical_score") is not None else item.get("raw_lexical"),
+            "clause_maxsim": item.get("clause_maxsim"),
             "contradiction_hints": item.get("contradiction_hints") or [],
             "content": raw_content[:item_cap],
             "full_len": len(raw_content),

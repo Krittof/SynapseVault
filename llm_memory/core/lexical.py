@@ -38,10 +38,30 @@ _POS_CUES = ("开启", "打开", "启用", "允许", "保留", "改用", "改为
 _NEG_CUES = ("关闭", "停用", "禁用", "禁止", "删除", "不允许", "不再", "disable", "disabled", "deny", "never", "remove")
 
 
+DEICTIC_LOW_INFO_QUERIES = frozenset({
+    "这些是什么", "这是什么", "那些是什么", "那是什么", "那个呢", "这个呢",
+    "不急", "怎么弄", "看下", "看一下", "帮我看下", "帮我看看",
+    "what is this", "what are these", "what is that", "what about that", "what about this",
+})
+_TECH_SINGLE_CHAR_RE = re.compile(r"^[A-Za-z][?？]$")
+
+
 def is_small_talk(text: str) -> bool:
-    cleaned = "".join(ch for ch in text.lower() if ch not in _SMALL_TALK_STRIP)
+    raw = str(text or "").strip()
+    if _TECH_SINGLE_CHAR_RE.match(raw):
+        return False
+    cleaned = "".join(ch for ch in raw.lower() if ch not in _SMALL_TALK_STRIP)
     compact = cleaned.replace(" ", "")
     return len(compact) <= 1 or cleaned in STANDALONE_SMALL_TALK or compact in _COLLAPSED_SMALL_TALK
+
+
+def is_deictic_low_info_query(text: str) -> bool:
+    """True for zero-context deictic prompts that should suppress dynamic auto-injection without triggering handoffs."""
+    cleaned = "".join(ch for ch in str(text or "").strip().lower() if ch not in _SMALL_TALK_STRIP)
+    compact = " ".join(cleaned.split())
+    return compact in DEICTIC_LOW_INFO_QUERIES or compact.replace(" ", "") in {
+        q.replace(" ", "") for q in DEICTIC_LOW_INFO_QUERIES
+    }
 
 
 def _is_han(ch: str) -> bool:
