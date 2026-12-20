@@ -2,6 +2,15 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.5.1] - 2026-12-20
+
+### Added & Fixed
+- **Built-in Read-Only Qoder / QoderCN Extractor (`core/session_extractors_qoder.py`, `core/session_scanner.py`)**: Scans `projects/*/*.jsonl` read-only while excluding `subagents`, `tool-results`, and `compression-v2`; supports Python 3.11-safe symlink/junction checks, `isMeta`/`isSidechain`/`toolUseResult`/`origin.kind` filtering, mixed text+`tool_result` blocks, `humanInput.text` fallback, partial trailing lines, late `ai-title` tail-reads, UUID + byte-offset/prefix-hash incremental cursors (safe across short-file appends and rotations), and `qoder`/`qoder-cn`/`qoder-cli` alias canonicalization. Never decrypts encrypted Qoder IDE logs.
+- **Anti-Echo Curator Hygiene (`core/curation_rules.py`)**: Hardened `CURATOR_SYSTEM_PROMPT` against conversational restatement echoes with bad-vs-good examples, added per-output `source_inbox_ids`, and filtered echo restatements via `is_echo_restatement()` without leaving dangling relations.
+- **Deictic & Technical Symbol Separation (`core/lexical.py`)**: Protected single-letter technical queries (`C?`, `R?`) from small-talk misclassification and added `is_deictic_low_info_query()` separate from continuation handoff cues.
+- **Recall Packet Score & Guaranteed Slot Preservation (`core/authority.py`)**: Preserved `slot_type="guaranteed"` metadata on ID deduplication and forwarded `rerank_score` (including genuine `0.0`), `cosine`, `lexical_score`, and `clause_maxsim`.
+- **Tests**: Migrated custom-harness onboarding coverage in `tests/v2/test_universal_harness_onboarding.py` to `custom-vscdb` and added `tests/test_v42_selective_backport.py`.
+
 ## [2.5.0] - 2026-12-14
 
 ### Added
