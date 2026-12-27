@@ -1,4 +1,9 @@
-"""Layer 3: Fail-closed per-turn prompt hook helper (`hook-inject`)."""
+"""Layer 3: Fail-closed per-turn prompt hook helper (`hook-inject`).
+
+Supports Claude Code `UserPromptSubmit` (`claude-json`), Cursor `beforeSubmitPrompt`
+(`cursor-json`), and Antigravity `PreInvocation` (`antigravity-json` with
+`invocationNum > 0` fast-exit and session-level memory deduplication).
+"""
 
 from __future__ import annotations
 
@@ -12,6 +17,18 @@ from typing import Any
 
 from ..core.platform_paths import default_db_path, default_token_path, load_protected_text, resolve_data_dir
 from ..core.store import slugify_workspace
+from .hook_dedup import (
+    _DEDUP_MAX_ENTRIES,
+    _DEDUP_MAX_ITEMS_PER_CONV,
+    _dedup_cache_path,
+    _filter_new_items,
+    _get_conv_dedup_state,
+    _item_needs_inject,
+    _load_dedup_cache,
+    _memory_item_sig,
+    _parse_invocation_num,
+    _save_conv_dedup_state,
+)
 from .http_client import HttpClientError, MemoryHttpClient
 
 
@@ -61,53 +78,6 @@ def _direct_db_recall_packet(
         )
     finally:
         svc.close()
-
-_DEDUP_MAX_ENTRIES = 64
-
-
-def _dedup_cache_path(data_dir: str | None) -> Path:
-    plugin_data = os.environ.get("PLUGIN_DATA", "").strip()
-    if plugin_data:
-        return Path(plugin_data).expanduser() / "synapsevault_hook_dedup.json"
-    return resolve_data_dir(data_dir) / "antigravity_hook_dedup.json"
-
-
-def _already_injected_this_turn(cache_path: Path, conv_id: str, query_hash: str) -> bool:
-    if not conv_id:
-        return False
-    try:
-        raw = json.loads(cache_path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and raw.get(conv_id) == query_hash:
-            return True
-    except (OSError, ValueError):
-        pass
-    return False
-
-
-def _mark_injected_this_turn(cache_path: Path, conv_id: str, query_hash: str) -> None:
-    if not conv_id:
-        return
-    try:
-        data: dict[str, str] = {}
-        if cache_path.is_file():
-            try:
-                loaded = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    data = {str(k): str(v) for k, v in loaded.items()}
-            except (OSError, ValueError):
-                data = {}
-        data.pop(conv_id, None)
-        data[conv_id] = query_hash
-        if len(data) > _DEDUP_MAX_ENTRIES:
-            for old_k in list(data.keys())[:-_DEDUP_MAX_ENTRIES]:
-                data.pop(old_k, None)
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, cache_path)
-    except OSError:
-        pass
-
 
 def _extract_text_val(val: Any, *, _depth: int = 0) -> str:
     if _depth > 8:
@@ -173,12 +143,22 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         raw_prompt = args.prompt
         cwd = args.cwd or ""
         conv_id = ""
+        invocation_num: int | None = None
+        initial_num_steps: int | None = None
         if raw_prompt is None and not sys.stdin.isatty():
             stdin_txt = sys.stdin.read().strip()
             if stdin_txt:
                 try:
                     payload = json.loads(stdin_txt)
                     if isinstance(payload, dict):
+                        inv_raw = payload.get("invocationNum") if "invocationNum" in payload else payload.get("invocation_num")
+                        invocation_num = _parse_invocation_num(inv_raw)
+                        if args.format == "antigravity-json" and invocation_num is not None and invocation_num > 0:
+                            return _empty()
+                        steps_raw = payload.get("initialNumSteps") if "initialNumSteps" in payload else payload.get("initial_num_steps")
+                        parsed_steps = _parse_invocation_num(steps_raw)
+                        if parsed_steps is not None and parsed_steps >= 0:
+                            initial_num_steps = parsed_steps
                         raw_prompt = _extract_prompt(payload)
                         conv_id = str(payload.get("conversationId") or payload.get("conversation_id") or payload.get("session_id") or "").strip()
                         if not cwd:
@@ -195,8 +175,20 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
 
         dedup_path = _dedup_cache_path(data_dir)
         q_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()[:24]
-        if args.format == "antigravity-json" and _already_injected_this_turn(dedup_path, conv_id, q_hash):
-            return _empty()
+        seen_items: dict[str, str] = {}
+        seen_pinned_scopes: list[str] = []
+        if args.format == "antigravity-json" and conv_id:
+            last_q, seen_items, is_legacy, last_steps, seen_pinned_scopes = _get_conv_dedup_state(
+                _load_dedup_cache(dedup_path), conv_id,
+            )
+            same_q = bool(last_q) and last_q == q_hash
+            same_step = (
+                initial_num_steps is not None
+                and last_steps is not None
+                and initial_num_steps == last_steps
+            )
+            if same_q and (is_legacy or invocation_num is None or same_step):
+                return _empty()
 
         tok = os.environ.get("LLM_MEMORY_TOKEN", "").strip()
         if not tok:
@@ -204,11 +196,14 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
             tok = (load_protected_text(tok_path) or "").strip()
 
         scope = slugify_workspace(cwd) if cwd else "personal"
+        include_pinned = True
+        if args.format == "antigravity-json" and conv_id and args.guaranteed is None and scope in seen_pinned_scopes:
+            include_pinned = False
         req_body: dict[str, Any] = {
             "query": query,
             "scope": scope,
             "include_personal": True,
-            "include_pinned": True,
+            "include_pinned": include_pinned,
             "trace_channel": "hook_inject",
             "session_id": conv_id or None,
         }
@@ -245,9 +240,24 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         if not res:
             return _empty()
         hits = res.get("items") or []
-        if not hits:
-            if args.format == "antigravity-json":
-                _mark_injected_this_turn(dedup_path, conv_id, q_hash)
+        delivered_pinned_scope: str | None = None
+        if args.format == "antigravity-json":
+            if include_pinned and any(isinstance(h, dict) and h.get("slot_type") == "guaranteed" for h in hits):
+                delivered_pinned_scope = scope
+            if conv_id:
+                hits, delta_seen = _filter_new_items(hits, seen_items)
+                if not hits:
+                    _save_conv_dedup_state(
+                        dedup_path, conv_id, q_hash, delta_seen,
+                        initial_num_steps=initial_num_steps, pinned_scope=delivered_pinned_scope,
+                    )
+                    return _empty()
+            else:
+                delta_seen = {}
+                hits = [h for h in hits if isinstance(h, dict)]
+                if not hits:
+                    return _empty()
+        elif not hits:
             return _empty()
 
         tid_attr = f' trace_id="{res["trace_id"]}"' if res.get("trace_id") else ""
@@ -270,7 +280,10 @@ def run_hook_inject(args: argparse.Namespace, data_dir: str | None) -> int:
         lines.append("</long_term_memory_context>")
         block = "\n".join(lines)
         if args.format == "antigravity-json":
-            _mark_injected_this_turn(dedup_path, conv_id, q_hash)
+            _save_conv_dedup_state(
+                dedup_path, conv_id, q_hash, delta_seen,
+                initial_num_steps=initial_num_steps, pinned_scope=delivered_pinned_scope,
+            )
             out = {
                 "injectSteps": [{"systemMessage": {"systemMessage": block}}],
                 "terminationBehavior": "",

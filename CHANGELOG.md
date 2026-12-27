@@ -2,6 +2,17 @@
 
 All notable changes to **SynapseVault** (`llm-memory-local`) are documented in this file.
 
+## [2.5.2] - 2026-12-27
+
+### Fixed & Optimized
+- **Antigravity `PreInvocation` Session-Level Deduplication & Budget Preservation (`clients/hook_inject.py`, `clients/hook_dedup.py`)**:
+  - Added immediate `{}` fast-exit when `invocationNum > 0` (including empty `conversationId` edge cases), eliminating redundant tool-loop hook work.
+  - Added per-`conversationId` session-level memory deduplication keyed by `(id, version, contradiction_hints, truncated_flag)` so `PINNED` guardrails and previously injected memories no longer pile up repeatedly in persistent Antigravity conversation trajectories across turns.
+  - Automatically sets `include_pinned=False` on Turn 2+ for already-delivered `(conversationId, scope)` pairs so previously injected `PINNED` items do not consume server-side `eff_limit` slots or `max_chars` character budget from newly matched dynamic memories.
+  - Combines `invocationNum == 0` with `initialNumSteps` tracking so repeated identical prompts on a new turn still receive version-bumped (`v2+`) or newly conflicting memories, while preserving full backward compatibility with legacy `{conv_id: q_hash}` cache files and corrupt-file recovery.
+  - Hardened concurrent cache updates against `full -> truncated` signature downgrades, skipped malformed non-dict hits safely, and added Windows `PermissionError` retry around atomic `os.replace`.
+- **Tests (`tests/v2/test_antigravity_plugin.py`)**: Expanded end-to-end and unit coverage for `invocationNum > 0` fast-exit, cross-turn `PINNED` & dynamic deduplication, Turn 2+ `limit=1` budget preservation, repeated-prompt `v2` re-injection, conflict-hint changes, truncated-vs-full transitions, legacy/corrupt cache handling, and LRU state caps.
+
 ## [2.5.1] - 2026-12-20
 
 ### Added & Fixed

@@ -3,6 +3,7 @@ and `hook-inject --format antigravity-json` PreInvocation contract + per-turn de
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,16 @@ import tempfile
 import threading
 import unittest
 
+from llm_memory.clients.hook_inject import (
+    _DEDUP_MAX_ENTRIES,
+    _DEDUP_MAX_ITEMS_PER_CONV,
+    _filter_new_items,
+    _get_conv_dedup_state,
+    _load_dedup_cache,
+    _memory_item_sig,
+    _parse_invocation_num,
+    _save_conv_dedup_state,
+)
 from llm_memory.core.db import DatabaseManager
 from llm_memory.core.store import MemoryStore
 from llm_memory.server.daemon import MemoryDaemonServer
@@ -53,6 +64,13 @@ class TestAntigravityPlugin(unittest.TestCase):
             db_path = base / "vault.sqlite3"
             store = MemoryStore(DatabaseManager(db_path))
             store.add_memory(
+                "PINNED GUARDRAIL: Never force-push directly to main branch.",
+                scope="personal",
+                pinned=True,
+                topic="git-policy",
+                search_terms=["force-push", "main"],
+            )
+            alembic_mem = store.add_memory(
                 "Always run database migrations with alembic upgrade head before deploying API.",
                 scope="personal",
                 search_terms=["alembic", "migrations", "deploy"],
@@ -70,8 +88,9 @@ class TestAntigravityPlugin(unittest.TestCase):
 
             plugin_data = base / "plugin_data"
             plugin_data.mkdir()
+            dedup_file = plugin_data / "synapsevault_hook_dedup.json"
 
-            def run_hook(payload: dict, *, target_origin: str = origin) -> dict:
+            def run_hook(payload: dict, *, target_origin: str = origin, extra_args: list[str] | None = None) -> dict:
                 env = {
                     **os.environ,
                     "PYTHONPATH": str(REPO_ROOT),
@@ -84,6 +103,7 @@ class TestAntigravityPlugin(unittest.TestCase):
                         "--data-dir", str(base),
                         "hook-inject", "--origin", target_origin,
                         "--format", "antigravity-json",
+                        *(extra_args or []),
                     ],
                     input=json.dumps(payload, ensure_ascii=False),
                     text=True,
@@ -96,10 +116,10 @@ class TestAntigravityPlugin(unittest.TestCase):
                 return json.loads(proc.stdout.strip())
 
             try:
-                # 1. First turn -> injects matching memory via Antigravity injectSteps contract
+                # 1. Turn 1 (invocationNum=0) -> injects PINNED + alembic memory
                 p1 = {
                     "conversationId": "conv-ag-1",
-                    "invocationNum": 1,
+                    "invocationNum": 0,
                     "lastUserInput": "How should we run alembic migrations before deploy?",
                     "workspacePaths": [str(base)],
                     "hookEventName": "PreInvocation",
@@ -107,31 +127,110 @@ class TestAntigravityPlugin(unittest.TestCase):
                 r1 = run_hook(p1)
                 steps1 = r1.get("injectSteps") or []
                 self.assertEqual(len(steps1), 1)
-                sys_msg = steps1[0]["systemMessage"]["systemMessage"]
-                self.assertIn("<long_term_memory_context", sys_msg)
-                self.assertIn("alembic upgrade head", sys_msg)
+                sys_msg1 = steps1[0]["systemMessage"]["systemMessage"]
+                self.assertIn("<long_term_memory_context", sys_msg1)
+                self.assertIn("Never force-push directly to main branch", sys_msg1)
+                self.assertIn("alembic upgrade head", sys_msg1)
 
-                # 2. Second invocation within the SAME user turn -> deduplicated ({})
-                p1_step2 = dict(p1, invocationNum=2)
-                r1_dup = run_hook(p1_step2)
-                self.assertEqual(r1_dup, {})
+                # 2. Subsequent invocation within Turn 1 -> fast-exit {}
+                for inv in (1, 2, "2", 2.0):
+                    self.assertEqual(run_hook(dict(p1, invocationNum=inv)), {})
 
-                # 3. Next user turn (new lastUserInput) -> injects fresh recall for Redis
+                # 3. invocationNum > 0 fast-exit even when conversationId is empty
+                self.assertEqual(
+                    run_hook({"conversationId": "", "invocationNum": 1, "lastUserInput": p1["lastUserInput"], "workspacePaths": [str(base)]}),
+                    {},
+                )
+
+                # 4. Turn 2 -> skips already-injected PINNED, injects only Redis
                 p2 = {
                     "conversationId": "conv-ag-1",
-                    "invocationNum": 3,
+                    "invocationNum": 0,
                     "lastUserInput": "What port does production Redis cache use?",
                     "workspacePaths": [str(base)],
                     "hookEventName": "PreInvocation",
                 }
                 r2 = run_hook(p2)
-                steps2 = r2.get("injectSteps") or []
-                self.assertEqual(len(steps2), 1)
-                self.assertIn("6379", steps2[0]["systemMessage"]["systemMessage"])
+                sys_msg2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("6379", sys_msg2)
+                self.assertNotIn("Never force-push directly to main branch", sys_msg2)
+                self.assertNotIn("alembic upgrade head", sys_msg2)
 
-                # 4. Daemon offline & no default memory_v2.sqlite3 -> fail-closed {} with exit 0
+                # 5. Turn 3 matching ONLY previously injected memories -> {}
+                p3 = {
+                    "conversationId": "conv-ag-1",
+                    "invocationNum": 0,
+                    "lastUserInput": "Remind me about alembic deploy migrations",
+                    "workspacePaths": [str(base)],
+                    "hookEventName": "PreInvocation",
+                }
+                self.assertEqual(run_hook(p3), {})
+
+                # 6. Version bump re-injects even on repeated prompt (new initialNumSteps)
+                store.correct_memory(
+                    alembic_mem["id"],
+                    "Always run database migrations with alembic upgrade head --sql dry-run before deploying API.",
+                    expected_version=int(alembic_mem["version"]),
+                )
+                p4 = {
+                    "conversationId": "conv-ag-1",
+                    "invocationNum": 0,
+                    "initialNumSteps": 12,
+                    "lastUserInput": p3["lastUserInput"],
+                    "workspacePaths": [str(base)],
+                    "hookEventName": "PreInvocation",
+                }
+                r4 = run_hook(p4)
+                sys_msg4 = r4["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("--sql dry-run", sys_msg4)
+                self.assertIn("v2", sys_msg4)
+                self.assertNotIn("Never force-push directly to main branch", sys_msg4)
+                self.assertEqual(run_hook(dict(p4)), {})
+
+                # 6b. Turn 2+ budget preservation: limit=1 is NOT stolen by already-injected PINNED
+                store.add_memory(
+                    "Kafka broker uses SASL_SSL on port 9093.",
+                    scope="personal",
+                    search_terms=["kafka", "sasl_ssl", "9093"],
+                )
+                r_lim = run_hook(
+                    {
+                        "conversationId": "conv-ag-1",
+                        "invocationNum": 0,
+                        "initialNumSteps": 18,
+                        "lastUserInput": "What port does Kafka SASL_SSL broker use?",
+                        "workspacePaths": [str(base)],
+                    },
+                    extra_args=["--limit", "1"],
+                )
+                self.assertIn("9093", r_lim["injectSteps"][0]["systemMessage"]["systemMessage"])
+                self.assertNotIn("Never force-push", r_lim["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # 7. Multi-conversation isolation
+                r_other = run_hook(dict(p2, conversationId="conv-ag-2"))
+                other_msg = r_other["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("Never force-push directly to main branch", other_msg)
+                self.assertIn("6379", other_msg)
+
+                # 8. Legacy cache format compatibility & corrupt cache healing
+                legacy_query = "Legacy turn redis cache port check"
+                legacy_hash = hashlib.sha256(legacy_query.encode("utf-8")).hexdigest()[:24]
+                dedup_file.write_text(json.dumps({"conv-legacy": legacy_hash, "conv-keep": "deadbeef"}), encoding="utf-8")
+                self.assertEqual(
+                    run_hook({"conversationId": "conv-legacy", "invocationNum": 0, "lastUserInput": legacy_query, "workspacePaths": [str(base)]}),
+                    {},
+                )
+                r_leg = run_hook({"conversationId": "conv-legacy", "invocationNum": 0, "lastUserInput": p2["lastUserInput"], "workspacePaths": [str(base)]})
+                self.assertIn("6379", r_leg["injectSteps"][0]["systemMessage"]["systemMessage"])
+                self.assertEqual(json.loads(dedup_file.read_text(encoding="utf-8"))["conv-keep"], "deadbeef")
+
+                dedup_file.write_text("{corrupt json!!!", encoding="utf-8")
+                r_heal = run_hook(dict(p2, conversationId="conv-heal"))
+                self.assertIn("6379", r_heal["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # 9. Daemon offline & no default memory_v2.sqlite3 -> fail-closed {} with exit 0
                 r_off = run_hook(
-                    dict(p2, lastUserInput="Offline check query for migrations"),
+                    dict(p2, conversationId="conv-offline", lastUserInput="Offline check query for migrations"),
                     target_origin="http://127.0.0.1:1",
                 )
                 self.assertEqual(r_off, {})
@@ -139,6 +238,61 @@ class TestAntigravityPlugin(unittest.TestCase):
                 srv.shutdown()
                 srv.shutdown_clean()
                 srv.server_close()
+
+    def test_invocation_num_signature_and_state_caps(self) -> None:
+        self.assertEqual(_parse_invocation_num(0), 0)
+        self.assertEqual(_parse_invocation_num("3"), 3)
+        self.assertEqual(_parse_invocation_num(2.0), 2)
+        for bad in (True, None, "abc", float("nan"), float("inf"), 1.5):
+            self.assertIsNone(_parse_invocation_num(bad))
+
+        base_item = {"id": 10, "version": 1, "content": "short text", "full_len": 10, "contradiction_hints": []}
+        mid, sig0 = _memory_item_sig(base_item)
+        self.assertEqual(mid, "10")
+        seen: dict[str, str] = {}
+        new_hits, delta = _filter_new_items([base_item], seen)
+        seen.update(delta)
+        self.assertEqual(len(new_hits), 1)
+        self.assertEqual(_filter_new_items([base_item], seen)[0], [])
+
+        new_hits, delta = _filter_new_items([dict(base_item, contradiction_hints=[5, 2])], seen)
+        seen.update(delta)
+        self.assertEqual(len(new_hits), 1)
+        self.assertEqual(_filter_new_items([dict(base_item, contradiction_hints=[2, 5])], seen)[0], [])
+
+        trunc_item = {"id": 20, "version": 1, "content": "abc", "full_len": 100, "contradiction_hints": []}
+        full_item = {"id": 20, "version": 1, "content": "a" * 100, "full_len": 100, "contradiction_hints": []}
+        new_hits, delta = _filter_new_items([trunc_item], seen)
+        seen.update(delta)
+        self.assertEqual(len(new_hits), 1)
+        new_hits, delta = _filter_new_items([full_item], seen)
+        seen.update(delta)
+        self.assertEqual(len(new_hits), 1)
+        self.assertEqual(_filter_new_items([trunc_item], seen)[0], [])
+
+        no_id = {"version": 1, "content": "orphan item"}
+        new_hits, _ = _filter_new_items(["bad-non-dict", no_id], seen)  # type: ignore[list-item]
+        self.assertEqual(new_hits, [no_id])
+        self.assertNotEqual(sig0, seen["10"])
+
+        with tempfile.TemporaryDirectory() as td:
+            cache_path = Path(td) / "antigravity_hook_dedup.json"
+            _save_conv_dedup_state(cache_path, "c-race", "q-1", {"7": "v1:h:t0"}, pinned_scope="project:demo")
+            _save_conv_dedup_state(cache_path, "c-race", "q-2", {"7": "v1:h:t1", "8": "v1:h:t0"})
+            q_r, m_r, is_leg, _, ps_r = _get_conv_dedup_state(_load_dedup_cache(cache_path), "c-race")
+            self.assertEqual((q_r, is_leg, m_r["7"], m_r["8"], ps_r), ("q-2", False, "v1:h:t0", "v1:h:t0", ["project:demo"]))
+
+            for i in range(_DEDUP_MAX_ENTRIES + 10):
+                _save_conv_dedup_state(cache_path, f"c-{i}", f"q-{i}", {f"{i}": "v1:h:t0"})
+            loaded = _load_dedup_cache(cache_path)
+            self.assertEqual(len(loaded), _DEDUP_MAX_ENTRIES)
+            self.assertNotIn("c-0", loaded)
+
+            many = {str(i): "v1:h:t0" for i in range(_DEDUP_MAX_ITEMS_PER_CONV + 25)}
+            _save_conv_dedup_state(cache_path, "c-big", "q-big", many)
+            _, m_val, _, _, _ = _get_conv_dedup_state(_load_dedup_cache(cache_path), "c-big")
+            self.assertEqual(len(m_val), _DEDUP_MAX_ITEMS_PER_CONV)
+            self.assertNotIn("0", m_val)
 
     def test_direct_db_offline_fallback_and_workbuddy_installer(self) -> None:
         from llm_memory.clients.mcp_stdio import DaemonMCPBackend
